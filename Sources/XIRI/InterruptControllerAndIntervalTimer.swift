@@ -80,9 +80,11 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
         currentInstructionCount / EmulatedTimeBase.processorInstructionsPerMicrosecond
     }
 
-    /// Counters 0 and 1 are clocked by counter 2's output.
+    var cascadedClockTickBase: UInt64 = 0
+
+    /// Counters 0 and 1 see a continuous clock even when counter 2 is reloaded.
     var cascadedClockTicks: UInt64 {
-        counters[2].completedPeriods(atInputTick: masterClockTicks)
+        cascadedClockTickBase &+ counters[2].completedPeriods(atInputTick: masterClockTicks)
     }
 
     func inputTicks(forCounter counterIndex: Int) -> UInt64 {
@@ -171,6 +173,7 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
             counter.latchedCountValue = counter.currentCount(atInputTick: inputTicks(forCounter: counterIndex))
             return
         }
+        if counterIndex == 2 { cascadedClockTickBase = cascadedClockTicks }
         counter.accessMode = requestedAccess
         counter.countingMode = (controlWord >> 1) & 7
         counter.writeExpectsMostSignificantByte = false
@@ -195,6 +198,7 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
             }
         }
         if let newReload = completedValue {
+            if counterIndex == 2 { cascadedClockTickBase = cascadedClockTicks }
             counter.reloadValue = newReload == 0 ? 0x10000 : newReload
             counter.inputTicksAtLoad = inputTicks(forCounter: counterIndex)
             counter.expiredPeriodsReported = 0

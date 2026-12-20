@@ -201,6 +201,42 @@ final class IndigoDeviceTests: XCTestCase {
         XCTAssertFalse(assertedLines.contains(2))
     }
 
+    func testCascadedTimersKeepElapsedTicksWhenCounterTwoReloads() {
+        for rewriteControlWord in [false, true] {
+            let timer = InterruptControllerAndIntervalTimer()
+            _ = timer.writeRegister(offset: 0x3f, byteCount: 1, value: 0xb4)
+            _ = timer.writeRegister(offset: 0x3b, byteCount: 1, value: 10)
+            _ = timer.writeRegister(offset: 0x3b, byteCount: 1, value: 0)
+            timer.advanceEmulatedTime(toInstructionCount: 100 * 50)
+            for index in 0..<2 {
+                _ = timer.writeRegister(offset: 0x3f, byteCount: 1, value: UInt64(0x34 + index * 0x40))
+                _ = timer.writeRegister(offset: UInt32(0x33 + index * 4), byteCount: 1, value: 5)
+                _ = timer.writeRegister(offset: UInt32(0x33 + index * 4), byteCount: 1, value: 0)
+            }
+            timer.advanceEmulatedTime(toInstructionCount: 100 * 70)
+            if rewriteControlWord {
+                _ = timer.writeRegister(offset: 0x3f, byteCount: 1, value: 0xb4)
+                timer.advanceEmulatedTime(toInstructionCount: 100 * 70)
+                XCTAssertEqual(timer.cascadedClockTicks, 7)
+                XCTAssertFalse(timer.timerZeroInterruptPending)
+                XCTAssertFalse(timer.timerOneInterruptPending)
+            }
+            _ = timer.writeRegister(offset: 0x3b, byteCount: 1, value: 20)
+            _ = timer.writeRegister(offset: 0x3b, byteCount: 1, value: 0)
+            timer.advanceEmulatedTime(toInstructionCount: 100 * 110)
+            XCTAssertEqual(timer.cascadedClockTicks, 9)
+            XCTAssertFalse(timer.timerZeroInterruptPending)
+            XCTAssertFalse(timer.timerOneInterruptPending)
+            timer.advanceEmulatedTime(toInstructionCount: 100 * 130)
+            XCTAssertTrue(timer.timerZeroInterruptPending)
+            XCTAssertTrue(timer.timerOneInterruptPending)
+            _ = timer.writeRegister(offset: 0x23, byteCount: 1, value: 3)
+            timer.advanceEmulatedTime(toInstructionCount: 100 * 230)
+            XCTAssertTrue(timer.timerZeroInterruptPending)
+            XCTAssertTrue(timer.timerOneInterruptPending)
+        }
+    }
+
     func testSerialControllerTransmitsAndReceives() {
         let controller = SerialCommunicationsController()
         var transmitted: [UInt8] = []
