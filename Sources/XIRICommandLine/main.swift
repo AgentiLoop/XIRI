@@ -18,6 +18,7 @@ usage: xiri [options]
   --instructions <n>     stop after n instructions (default: run until halted)
   --input <text>         type this text into the console (\\n for return) instead of the terminal
   --when <trigger>=<text>  type <text> once the console has printed <trigger> (repeatable, in order)
+  --keyboard-at <n>=<text>  type <text> on the SGI keyboard after n million instructions (repeatable)
   --screenshot <file.png>  save the Entry graphics screen when the run stops
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --no-graphics          remove the Entry graphics board
@@ -30,6 +31,7 @@ var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
 var screenshotPath: String?
+var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var triggeredInputs: [(trigger: String, text: String)] = []
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
@@ -65,6 +67,12 @@ while !commandLineArguments.isEmpty {
         triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
         if scriptedInput == nil { scriptedInput = "" }
     case "--screenshot": screenshotPath = nextValue()
+    case "--keyboard-at":
+        let rule = nextValue()
+        guard let separator = rule.firstIndex(of: "="), let millions = UInt64(rule[..<separator]) else {
+            FileHandle.standardError.write("xiri: --keyboard-at expects <millions>=<text>\n".data(using: .utf8)!); exit(2)
+        }
+        scheduledKeyboardText.append((millions * 1_000_000, String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
     case "--video":
         configuration.environmentVariables.removeAll { $0.name == "ConsoleOut" || $0.name == "ConsoleIn" }
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
@@ -143,6 +151,10 @@ var executedSoFar: UInt64 = 0
 while executedSoFar < instructionLimit {
     let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
     let stillRunning = machine.run(instructionCount: chunk)
+    while let next = scheduledKeyboardText.first, machine.processor.executedInstructionCount >= next.atInstruction {
+        for character in next.text.utf8 { machine.keyboard.typeCharacter(character) }
+        scheduledKeyboardText.removeFirst()
+    }
     executedSoFar += chunk
     flushConsoleOutput()
     if !stillRunning { break }

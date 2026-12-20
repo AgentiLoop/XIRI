@@ -56,6 +56,7 @@ public final class IndigoMachine {
     public let serialPortsController = SerialCommunicationsController()
     public let realTimeClock = RealTimeClock()
     public let entryGraphics = LightEntryGraphics()
+    public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []
 
@@ -88,6 +89,8 @@ public final class IndigoMachine {
         physicalAddressSpace.attachDevice(keyboardMouseSerialController, physicalStart: IndigoMachine.keyboardMouseSerialAddress, length: 0x10, name: "SCC0")
         physicalAddressSpace.attachDevice(serialPortsController, physicalStart: IndigoMachine.serialPortsAddress, length: 0x10, name: "SCC1")
         physicalAddressSpace.attachDevice(realTimeClock, physicalStart: IndigoMachine.realTimeClockAddress, length: 0x200, name: "DP8573A")
+        keyboard = SiliconGraphicsKeyboard(serialChannel: keyboardMouseSerialController.channelA)
+        keyboardMouseSerialController.channelA.transmittedByteHandler = { [keyboard] byte in keyboard.receiveControlByte(byte) }
         if configuration.hasEntryGraphics {
             physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.physicalAddress, length: 0x8000, name: "LG1")
         }
