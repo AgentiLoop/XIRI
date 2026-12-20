@@ -162,6 +162,18 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(graphics.frameBuffer[580 * 1024 + 342], 0)
     }
 
+    func testNonBlockSolidSpanDoesNotUseStaleYEnd() {
+        for staleYEnd: UInt32 in [0, 100] {
+            let graphics = LightEntryGraphics()
+            write(graphics, 0x38, 0x3f)
+            write(graphics, 0x0c, 197); write(graphics, 0x84, 831)
+            write(graphics, 0x1c, 69); write(graphics, 0x88, staleYEnd)
+            write(graphics, 0x800, 0x3000_0121)
+            XCTAssertEqual(Array(graphics.frameBuffer[69 * 1024 + 197...69 * 1024 + 831]), [UInt8](repeating: 0x3f, count: 635))
+            XCTAssertEqual(graphics.frameBuffer.filter { $0 != 0 }.count, 635, "a non-block span must not fill other rows")
+        }
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)

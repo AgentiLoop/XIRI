@@ -367,7 +367,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
 
     func fillBlock() {
-        let rowRange = yStart <= yEnd ? Array(yStart...yEnd) : Array((yEnd...yStart).reversed())
+        let lastRow = (commandRegister & 0x8) != 0 ? yEnd : yStart
+        let rowRange = yStart <= lastRow ? Array(yStart...lastRow) : Array((lastRow...yStart).reversed())
         let leftColumn = min(xStart, xEnd), rightColumn = max(xStart, xEnd)
         for y in rowRange where y >= 0 && y < LightEntryGraphics.screenHeight {
             let clampedLeft = max(0, leftColumn), clampedRight = min(LightEntryGraphics.screenWidth - 1, rightColumn)
