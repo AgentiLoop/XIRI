@@ -63,6 +63,14 @@ PROM's settings (93CS56 EEPROM) between runs. PROM images are not part of this r
 Options: `--memory <MB>`, `--arg <text>`, `--env NAME=VALUE`, `--instructions <n>`,
 `--input <text>`, `--trace-bus`, `--trace-firmware`. See `xiri --help`.
 
+`--nvram` preserves existing EEPROM bytes, including the Ethernet identity.
+New EEPROMs start with the emulated identity `08:00:69:12:34:56` at bytes
+250–255; loaded images are not silently repaired. An older image with an
+invalid identity can leave the PROM's `eaddr` environment variable absent.
+In the tested IRIX 5.3 CD boot this caused a null-pointer exception at
+`0x88006634`. Back up old NVRAM before repairing its identity. This removes
+that boot blocker; a complete IRIX installation is not yet verified.
+
 ## Time base
 
 One emulated microsecond is 100 instructions (a 100 MHz R4000; Count ticks every
