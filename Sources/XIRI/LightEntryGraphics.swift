@@ -51,8 +51,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
 
     /// Colour indices, one byte per pixel, row-major.
     public private(set) var frameBuffer = [UInt8](repeating: 0, count: 1024 * 768)
-    /// 256-entry palette as 0x00RRGGBB.
-    public var palette = [UInt32](repeating: 0, count: 256)
+    /// Four 256-entry Bt479 palette banks as 0x00RRGGBB.
+    public var palette = [UInt32](repeating: 0, count: 1024)
     public private(set) var frameBufferGeneration: UInt64 = 0
     let frameBufferLock = NSLock()
 
@@ -250,16 +250,24 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 colorMapPendingComponents[colorMapWriteComponent] = byteValue
                 colorMapWriteComponent += 1
                 if colorMapWriteComponent == 3 {
+                    // Bt479 command 0 bits 7:4 select the host-access palette,
+                    // not the palette selected by the video inputs (1989 databook, 5-222).
+                    let bank = Int(colorMapControlRegisters[0x82] >> 4)
                     frameBufferLock.lock()
-                    palette[colorMapWriteAddress] = UInt32(colorMapPendingComponents[0]) << 16
-                        | UInt32(colorMapPendingComponents[1]) << 8 | UInt32(colorMapPendingComponents[2])
+                    if bank < 4 {
+                        palette[bank * 256 + colorMapWriteAddress] = UInt32(colorMapPendingComponents[0]) << 16
+                            | UInt32(colorMapPendingComponents[1]) << 8 | UInt32(colorMapPendingComponents[2])
+                    }
                     frameBufferLock.unlock()
                     frameBufferGeneration &+= 1
                     colorMapWriteComponent = 0
                     colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
                 }
             case 2: colorMapPixelMask = byteValue
-            default: colorMapControlRegisters[colorMapWriteAddress] = byteValue
+            case 6:
+                colorMapControlRegisters[colorMapWriteAddress] = byteValue
+                colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
+            default: break
             }
         default:
             break // 0x54 programs the pixel clock synthesizer; nothing to model
@@ -284,7 +292,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         case 0x58:
             switch functionSelect {
             case 1:
-                let entry = palette[colorMapReadAddress]
+                let bank = Int(colorMapControlRegisters[0x82] >> 4)
+                let entry = bank < 4 ? palette[bank * 256 + colorMapReadAddress] : 0
                 let component = UInt32((entry >> UInt32(16 - 8 * colorMapReadComponent)) & 0xff)
                 colorMapReadComponent += 1
                 if colorMapReadComponent == 3 { colorMapReadComponent = 0; colorMapReadAddress = (colorMapReadAddress + 1) & 0xff }
@@ -292,7 +301,11 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 2: return UInt32(colorMapPixelMask)
             case 0: return UInt32(colorMapWriteAddress)
             case 3: return UInt32(colorMapReadAddress)
-            default: return UInt32(colorMapControlRegisters[colorMapWriteAddress])
+            case 6:
+                let value = colorMapControlRegisters[colorMapReadAddress]
+                colorMapReadAddress = (colorMapReadAddress + 1) & 0xff
+                return UInt32(value)
+            default: return 0
             }
         default:
             return configurationRegisterValues[latchIndex]
