@@ -238,7 +238,7 @@ final class IndigoDeviceTests: XCTestCase {
     }
 
     func testFirmwareReportsEnvironmentAndMemory() {
-        let machine = IndigoMachine(configuration: IndigoMachine.Configuration())
+        let machine = try! IndigoMachine(configuration: IndigoMachine.Configuration())
         machine.firmware.installFirmwareStructures(loadedProgramPhysicalRange: nil)
         let signature = try! machine.physicalAddressSpace.readWord(0x1000)
         XCTAssertEqual(signature, 0x5343_5241)

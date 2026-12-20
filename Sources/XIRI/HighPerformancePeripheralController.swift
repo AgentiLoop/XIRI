@@ -3,8 +3,10 @@
 // Only the registers system software probes are answered here; everything
 // else in the window raises a bus error so drivers see the device as absent,
 // as they would with an unpopulated board (NetBSD sgimips hpcreg.h).
-//   0x0000-0x00bf  Ethernet and SCSI DMA channel registers (kept as storage;
-//                  the Seeq and WD33C93 chips behind them are not fitted)
+//   0x0000-0x0087  Ethernet DMA channel registers (kept as storage; the
+//                  Seeq 8003 behind them is not fitted)
+//   0x0088-0x009f  SCSI DMA channel      (WesternDigitalSCSIController)
+//   0x0120-0x0127  WD33C93A SCSI controller: address/aux status, data
 //   0x00c0  endianness / revision      (HPC1_BIGENDIAN, revision 1.5 in bits 7:6)
 //   0x01bf  auxiliary register         (console LED, serial EEPROM pins)
 //   0x50000 system ID / board revision (read at physical 0x1fbd0000)
@@ -20,11 +22,23 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
     public let serialEEPROM = MicrowireSerialEEPROM()
 
     var dmaChannelRegisters = [UInt32](repeating: 0, count: 0xc0 / 4)
+    public let scsiController: WesternDigitalSCSIController
 
-    public init() {}
+    public init(scsiController: WesternDigitalSCSIController) {
+        self.scsiController = scsiController
+    }
+
 
     public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
         switch offset {
+        case 0x0088..<0x00a0:
+            return UInt64(scsiController.readDMARegister(offset: offset & ~3))
+        case 0x011c..<0x0124:
+            let value = scsiController.readChipRegister(isDataRegister: false)
+            return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
+        case 0x0124..<0x0128:
+            let value = scsiController.readChipRegister(isDataRegister: true)
+            return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
         case 0x0000..<0x00c0:
             return UInt64(dmaChannelRegisters[Int(offset >> 2)])
         case 0x00c0...0x00c3:
@@ -42,6 +56,15 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
 
     public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
         switch offset {
+        case 0x0088..<0x00a0:
+            scsiController.writeDMARegister(offset: offset & ~3, value: UInt32(truncatingIfNeeded: value))
+            return true
+        case 0x011c..<0x0124:
+            scsiController.writeChipRegister(isDataRegister: false, value: UInt8(truncatingIfNeeded: byteCount == 1 ? value : value >> 8))
+            return true
+        case 0x0124..<0x0128:
+            scsiController.writeChipRegister(isDataRegister: true, value: UInt8(truncatingIfNeeded: byteCount == 1 ? value : value >> 8))
+            return true
         case 0x0000..<0x00c0:
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)
             return true

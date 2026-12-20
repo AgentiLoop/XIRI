@@ -16,10 +16,12 @@ An SGI IRIS Indigo (IP20, R4000) emulator for macOS, written from scratch in Swi
 | DP8573A clock (0x1fb80e00) | `RealTimeClock.swift` | host time, NVRAM |
 | ARCS firmware (built-in replacement for the boot PROM) | `AdvancedRISCComputingFirmware.swift` | SPB, component tree, memory map, environment, console |
 | ELF32 / ECOFF loader | `ExecutableImageLoader.swift` | done |
+| WD33C93A SCSI controller + HPC SCSI DMA | `WesternDigitalSCSIController.swift` | phase-by-phase and select-and-transfer, PIO and DMA |
+| SCSI disk and CD-ROM targets on image files | `SCSIStorageDevice.swift` | SCSI-2 command set, 512/2048-byte CD blocks |
 
-Not yet emulated: WD33C93 SCSI and its HPC DMA, Seeq 8003 Ethernet, Hollywood audio and
-the LG1/LG2 (Entry) and GR2 (Express) graphics boards. Without SCSI, IRIX cannot be
-installed yet; the built-in firmware boots kernels straight from the host file system.
+Not yet emulated: Seeq 8003 Ethernet, Hollywood audio and the LG1/LG2 (Entry) and GR2
+(Express) graphics boards. The built-in firmware boots kernels straight from the host file
+system; booting from disk or CD (IRIX `sash`) needs a real IP20 PROM image (`--prom`).
 
 ## Build and test
 
@@ -40,7 +42,12 @@ gunzip netbsd-INSTALL32_IP2x.gz
 ```
 
 This boots to the `sysinst` installer menu (about 3 billion emulated instructions,
-around 20 seconds on an Apple silicon Mac).
+around 20 seconds on an Apple silicon Mac). Add `--disk disk.img` (created with
+`mkfile -n 1g disk.img`) and the kernel finds `sd0` on the WD33C93 bus; `--cdrom
+image.iso` attaches a CD-ROM at SCSI ID 4.
+
+`--when '<console text>=<keys>'` types keys once the console has printed some text, for
+unattended runs; `\n` stands for Return.
 
 A real Indigo boot PROM dump can be started instead with `--prom ip20prom.bin`.
 Options: `--memory <MB>`, `--arg <text>`, `--env NAME=VALUE`, `--instructions <n>`,

@@ -8,11 +8,16 @@ let usageText = """
 usage: xiri [options]
   --kernel <file>        load an ELF or ECOFF kernel and start it with the built-in ARCS firmware
   --prom <file>          boot a real IP20 boot PROM image instead
+  --disk <file>          SCSI hard disk image at ID 1 (use --scsi for other IDs)
+  --cdrom <file>         SCSI CD-ROM image at ID 4
+  --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID
+  --trace-scsi           log SCSI controller commands
   --memory <MB>          main memory size in megabytes (default 64)
   --arg <text>           extra argument passed to the kernel (repeatable)
   --env NAME=VALUE       set a firmware environment variable (repeatable)
   --instructions <n>     stop after n instructions (default: run until halted)
   --input <text>         type this text into the console (\\n for return) instead of the terminal
+  --when <trigger>=<text>  type <text> once the console has printed <trigger> (repeatable, in order)
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
 Press Ctrl-] to quit.
@@ -21,6 +26,7 @@ Press Ctrl-] to quit.
 var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
+var triggeredInputs: [(trigger: String, text: String)] = []
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
     let option = commandLineArguments.removeFirst()
@@ -31,6 +37,15 @@ while !commandLineArguments.isEmpty {
     switch option {
     case "--kernel": configuration.kernelImagePath = nextValue()
     case "--prom": configuration.bootPROMImagePath = nextValue()
+    case "--disk": configuration.scsiDevices.append((1, nextValue(), .hardDisk))
+    case "--cdrom": configuration.scsiDevices.append((4, nextValue(), .compactDiscReader))
+    case "--scsi":
+        let fields = nextValue().split(separator: ":").map(String.init)
+        guard fields.count >= 2, let identifier = Int(fields[0]), (0...7).contains(identifier) else {
+            FileHandle.standardError.write("xiri: --scsi expects <id>:<file>[:cdrom]\n".data(using: .utf8)!); exit(2)
+        }
+        configuration.scsiDevices.append((identifier, fields[1], fields.count > 2 && fields[2] == "cdrom" ? .compactDiscReader : .hardDisk))
+    case "--trace-scsi": configuration.tracesSCSI = true
     case "--memory": configuration.mainMemorySizeInMegabytes = UInt32(nextValue()) ?? 64
     case "--arg": configuration.kernelArguments.append(nextValue())
     case "--env":
@@ -40,6 +55,11 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.append((parts[0], parts.count > 1 ? parts[1] : ""))
     case "--instructions": instructionLimit = UInt64(nextValue()) ?? .max
     case "--input": scriptedInput = nextValue().replacingOccurrences(of: "\\n", with: "\r")
+    case "--when":
+        let rule = nextValue()
+        guard let separator = rule.firstIndex(of: "=") else { FileHandle.standardError.write("xiri: --when expects trigger=text\n".data(using: .utf8)!); exit(2) }
+        triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
+        if scriptedInput == nil { scriptedInput = "" }
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
     case "-h", "--help": print(usageText); exit(0)
@@ -49,11 +69,28 @@ while !commandLineArguments.isEmpty {
     }
 }
 
-let machine = IndigoMachine(configuration: configuration)
+let machine: IndigoMachine
+do {
+    machine = try IndigoMachine(configuration: configuration)
+} catch {
+    FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
+    exit(1)
+}
 let standardOutput = FileHandle.standardOutput
 var pendingOutput = [UInt8]()
+var recentConsoleText = [UInt8]()
 machine.consoleSerialChannel.transmittedByteHandler = { byte in
     pendingOutput.append(byte)
+    if !triggeredInputs.isEmpty {
+        recentConsoleText.append(byte)
+        if recentConsoleText.count > 4096 { recentConsoleText.removeFirst(2048) }
+        let trigger = Array(triggeredInputs[0].trigger.utf8)
+        if recentConsoleText.count >= trigger.count && Array(recentConsoleText.suffix(trigger.count)) == trigger {
+            machine.consoleSerialChannel.enqueueHostInput(Array(triggeredInputs[0].text.utf8))
+            triggeredInputs.removeFirst()
+            recentConsoleText.removeAll()
+        }
+    }
     if byte == 0x0a || pendingOutput.count >= 256 {
         standardOutput.write(Data(pendingOutput)); pendingOutput.removeAll(keepingCapacity: true)
     }

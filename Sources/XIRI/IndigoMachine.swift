@@ -22,6 +22,10 @@ public final class IndigoMachine {
             ("dbaud", "9600"),
             ("console", "d"),
         ]
+        /// SCSI targets on the built-in bus: (SCSI ID, image path, kind). SGI's
+        /// convention puts the system disk at ID 1 and the CD-ROM at ID 4.
+        public var scsiDevices: [(identifier: Int, imagePath: String, kind: SCSIStorageDevice.DeviceKind)] = []
+        public var tracesSCSI = false
         public var tracesUnclaimedBusAccesses = false
         public var tracesFirmwareCalls = false
         public init() {}
@@ -36,12 +40,15 @@ public final class IndigoMachine {
     public static let realTimeClockAddress: UInt32 = 0x1fb8_0e00
     /// INT2 local 0 bit used by both serial controllers (hpc.c device table).
     public static let serialInterruptLocalZeroBit = 5
+    /// INT2 local 0 bit of the WD33C93A SCSI controller (hpc.c device table).
+    public static let scsiInterruptLocalZeroBit = 2
 
     public let configuration: Configuration
     public let physicalAddressSpace: PhysicalAddressSpace
     public let processor: MIPSProcessor
     public let memoryController: MemoryController
-    public let peripheralController = HighPerformancePeripheralController()
+    public let scsiController: WesternDigitalSCSIController
+    public let peripheralController: HighPerformancePeripheralController
     public let interruptController = InterruptControllerAndIntervalTimer()
     public let keyboardMouseSerialController = SerialCommunicationsController()
     public let serialPortsController = SerialCommunicationsController()
@@ -56,13 +63,19 @@ public final class IndigoMachine {
     /// Serial port 2: channel A of the same SCC.
     public var secondSerialChannel: SerialChannel { serialPortsController.channelA }
 
-    public init(configuration: Configuration) {
+    public init(configuration: Configuration) throws {
         self.configuration = configuration
         let memoryBytes = configuration.mainMemorySizeInMegabytes * 1024 * 1024
         physicalAddressSpace = PhysicalAddressSpace(mainMemorySizeInBytes: memoryBytes)
         physicalAddressSpace.logsUnclaimedAccesses = configuration.tracesUnclaimedBusAccesses
         processor = MIPSProcessor(physicalAddressSpace: physicalAddressSpace)
         memoryController = MemoryController(mainMemorySizeInBytes: memoryBytes)
+        scsiController = WesternDigitalSCSIController(physicalAddressSpace: physicalAddressSpace)
+        scsiController.tracesCommands = configuration.tracesSCSI
+        for device in configuration.scsiDevices {
+            scsiController.targets[device.identifier] = try SCSIStorageDevice(imagePath: device.imagePath, deviceKind: device.kind)
+        }
+        peripheralController = HighPerformancePeripheralController(scsiController: scsiController)
         firmware = AdvancedRISCComputingFirmware(physicalAddressSpace: physicalAddressSpace, environmentVariables: configuration.environmentVariables)
         firmware.traceServiceCalls = configuration.tracesFirmwareCalls
 
@@ -74,7 +87,10 @@ public final class IndigoMachine {
         physicalAddressSpace.attachDevice(realTimeClock, physicalStart: IndigoMachine.realTimeClockAddress, length: 0x200, name: "DP8573A")
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
 
-        timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController]
+        timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        scsiController.interruptLineSetter = { [interruptController] asserted in
+            interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.scsiInterruptLocalZeroBit, asserted: asserted)
+        }
 
         interruptController.processorInterruptLineSetter = { [processor] lineIndex, asserted in
             processor.setHardwareInterruptLine(lineIndex, asserted: asserted)
