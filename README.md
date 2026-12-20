@@ -71,6 +71,30 @@ In the tested IRIX 5.3 CD boot this caused a null-pointer exception at
 `0x88006634`. Back up old NVRAM before repairing its identity. This removes
 that boot blocker; a complete IRIX installation is not yet verified.
 
+### Verified IRIX 5.3 installer checkpoint
+
+On December 20, 2026, the real IP20 PROM and the local IRIX 5.3 CD image
+reached the graphical miniroot setup prompt. At 12 billion instructions,
+PC `0x8801daec` was an input wait, not evidence of a hung boot: typing `yes`
+advanced to the filesystem confirmation prompt. On a copy of the test disk,
+confirming `y` created an EFS filesystem, mounted it at `/root`, and reached
+the **Inst Main Menu** and `Inst>` prompt by 24 billion instructions.
+Screenshot text was checked using macOS Vision OCR.
+
+The test used the existing labeled disk and repaired NVRAM, with keyboard
+input scheduled at 2600 million instructions (space), 3200 (`2`), 4000 and
+5000 (Return), 12000 (`yes` and Return), and 13000 (`y` and Return).
+These timings are specific to that setup; inspect the prompts before sending
+filesystem-creation responses. Formatting destroys the selected guest partition;
+use a disposable copy of the disk image.
+
+`--dump-state` reports CPU registers, active TLB entries, interrupt masks and
+timer configuration at shutdown. Combine it with `--screenshot` to distinguish
+an idle kernel waiting for input from a boot failure.
+
+A full installation and installed-system boot remain unverified. The CPU-speed
+warning persists, and the guest clock showed a 1920 date during this test.
+
 ## Time base
 
 One emulated microsecond is 100 instructions (a 100 MHz R4000; Count ticks every
