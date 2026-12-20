@@ -96,6 +96,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     var colorMapPendingComponents = [UInt8](repeating: 0, count: 3)
     var colorMapPixelMask: UInt8 = 0xff
     var colorMapControlRegisters = [UInt8](repeating: 0, count: 256)
+    var overlayPalette = [UInt32](repeating: 0, count: 16)
     static let revisionLG1: UInt32 = 1
 
     public init() {
@@ -108,10 +109,30 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         }
     }
 
-    /// Copies the frame buffer out as 32-bit 0xFFRRGGBB pixels.
+    /// Copies the frame buffer and hardware cursor out as 32-bit 0xFFRRGGBB pixels.
     public func renderTrueColorPixels() -> [UInt32] {
         frameBufferLock.lock(); defer { frameBufferLock.unlock() }
-        return frameBuffer.map { 0xff00_0000 | palette[Int($0)] }
+        var pixels = frameBuffer.map { 0xff00_0000 | palette[Int($0)] }
+        // VC2 specification 3.4.2 and 6: the 32x32 two-plane table is unchanged from VC1.
+        let registers = videoControllerElements[0]
+        guard videoControllerSystemControl & 0x30 == 0x30, registers[0x26] == 0 else { return pixels }
+        let base = (Int(registers[0x20]) << 8 | Int(registers[0x21])) & 0x7fff
+        let left = (Int(registers[0x22]) << 8 | Int(registers[0x23])) - 140
+        let top = (Int(registers[0x24]) << 8 | Int(registers[0x25])) - 39
+        let ram = videoControllerElements[2]
+        for row in 0..<32 where top + row >= 0 && top + row < Self.screenHeight {
+            for column in 0..<32 where left + column >= 0 && left + column < Self.screenWidth {
+                let address = base + row * 4 + column / 8
+                let shift = 7 - column % 8
+                let low = (ram[address & 0x7fff] >> shift) & 1
+                let high = (ram[(address + 128) & 0x7fff] >> shift) & 1
+                let index = Int((low | high << 1) & colorMapControlRegisters[0x82])
+                if index != 0 {
+                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | overlayPalette[index]
+                }
+            }
+        }
+        return pixels
     }
 
     // MARK: Registers
@@ -229,36 +250,41 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
 
     func transferToConfigurationDevice(register: UInt32, value: UInt32) {
+        frameBufferLock.lock(); defer { frameBufferLock.unlock() }
         let byteValue = UInt8(truncatingIfNeeded: value)
         switch register {
         case 0x60:
             switch functionSelect {
             case 5: videoControllerAddress = (videoControllerAddress & 0x00ff) | Int(byteValue) << 8
             case 4: videoControllerAddress = (videoControllerAddress & 0xff00) | Int(byteValue)
-            case 6: videoControllerSystemControl = byteValue
+            case 6:
+                videoControllerSystemControl = byteValue
+                frameBufferGeneration &+= 1
             default:
                 let element = Int(functionSelect)
                 let mask = element == 0 ? LightEntryGraphics.videoControllerRegisterMask(address: videoControllerAddress) : 0xff
-                videoControllerElements[element][videoControllerAddress] = byteValue & mask
+                let address = element == 2 ? videoControllerAddress & 0x7fff : videoControllerAddress
+                videoControllerElements[element][address] = byteValue & mask
                 videoControllerAddress = (videoControllerAddress + 1) & 0xffff
+                if element == 0 || element == 2 { frameBufferGeneration &+= 1 }
             }
         case 0x58:
             switch functionSelect {
-            case 0: colorMapWriteAddress = Int(byteValue); colorMapWriteComponent = 0
-            case 3: colorMapReadAddress = Int(byteValue); colorMapReadComponent = 0
-            case 1:
+            case 0, 4: colorMapWriteAddress = Int(byteValue); colorMapWriteComponent = 0
+            case 3, 7: colorMapReadAddress = Int(byteValue); colorMapReadComponent = 0
+            case 1, 5:
                 colorMapPendingComponents[colorMapWriteComponent] = byteValue
                 colorMapWriteComponent += 1
                 if colorMapWriteComponent == 3 {
-                    // Bt479 command 0 bits 7:4 select the host-access palette,
-                    // not the palette selected by the video inputs (1989 databook, 5-222).
+                    // Bt479 host palette and overlay access: 1989 databook, 5-212 to 5-215.
                     let bank = Int(colorMapControlRegisters[0x82] >> 4)
-                    frameBufferLock.lock()
-                    if bank < 4 {
-                        palette[bank * 256 + colorMapWriteAddress] = UInt32(colorMapPendingComponents[0]) << 16
-                            | UInt32(colorMapPendingComponents[1]) << 8 | UInt32(colorMapPendingComponents[2])
+                    let color = UInt32(colorMapPendingComponents[0]) << 16
+                        | UInt32(colorMapPendingComponents[1]) << 8 | UInt32(colorMapPendingComponents[2])
+                    if functionSelect == 5 {
+                        overlayPalette[colorMapWriteAddress & 15] = color
+                    } else if bank < 4 {
+                        palette[bank * 256 + colorMapWriteAddress] = color
                     }
-                    frameBufferLock.unlock()
                     frameBufferGeneration &+= 1
                     colorMapWriteComponent = 0
                     colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
@@ -267,6 +293,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 6:
                 colorMapControlRegisters[colorMapWriteAddress] = byteValue
                 colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
+                frameBufferGeneration &+= 1
             default: break
             }
         default:
@@ -275,6 +302,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
 
     func fetchFromConfigurationDevice(register: UInt32) -> UInt32 {
+        frameBufferLock.lock(); defer { frameBufferLock.unlock() }
         let latchIndex = Int((register & 0x7f) >> 2)
         switch register {
         case 0x54:
@@ -285,22 +313,24 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 4: return UInt32(videoControllerAddress & 0xff)
             case 6: return UInt32(videoControllerSystemControl)
             default:
-                let byteValue = videoControllerElements[Int(functionSelect)][videoControllerAddress]
+                let address = functionSelect == 2 ? videoControllerAddress & 0x7fff : videoControllerAddress
+                let byteValue = videoControllerElements[Int(functionSelect)][address]
                 videoControllerAddress = (videoControllerAddress + 1) & 0xffff
                 return UInt32(byteValue)
             }
         case 0x58:
             switch functionSelect {
-            case 1:
+            case 1, 5:
                 let bank = Int(colorMapControlRegisters[0x82] >> 4)
-                let entry = bank < 4 ? palette[bank * 256 + colorMapReadAddress] : 0
+                let entry = functionSelect == 5 ? overlayPalette[colorMapReadAddress & 15]
+                    : (bank < 4 ? palette[bank * 256 + colorMapReadAddress] : 0)
                 let component = UInt32((entry >> UInt32(16 - 8 * colorMapReadComponent)) & 0xff)
                 colorMapReadComponent += 1
                 if colorMapReadComponent == 3 { colorMapReadComponent = 0; colorMapReadAddress = (colorMapReadAddress + 1) & 0xff }
                 return component
             case 2: return UInt32(colorMapPixelMask)
-            case 0: return UInt32(colorMapWriteAddress)
-            case 3: return UInt32(colorMapReadAddress)
+            case 0, 4: return UInt32(colorMapWriteAddress)
+            case 3, 7: return UInt32(colorMapReadAddress)
             case 6:
                 let value = colorMapControlRegisters[colorMapReadAddress]
                 colorMapReadAddress = (colorMapReadAddress + 1) & 0xff
