@@ -232,7 +232,7 @@ final class IndigoDeviceTests: XCTestCase {
     }
 
     func testUnclaimedLoadRaisesBusErrorAndStoreIsPosted() {
-        let space = PhysicalAddressSpace(mainMemorySizeInBytes: 1024 * 1024)
+        let space = PhysicalAddressSpace(mainMemorySizeInBytes: 4 * 1024 * 1024)
         XCTAssertThrowsError(try space.readWord(0x1f40_0000))
         XCTAssertNoThrow(try space.writeWord(0x1f40_0000, 1))
     }

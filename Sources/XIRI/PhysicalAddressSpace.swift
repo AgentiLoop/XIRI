@@ -33,7 +33,13 @@ public final class PhysicalAddressSpace {
     public static let bootPROMPhysicalBase: UInt32 = 0x1fc0_0000
     public static let bootPROMWindowSize: UInt32 = 0x0020_0000
 
+    public static let memoryBankDecodeWindowSize: UInt32 = 0x1000_0000
     public let mainMemorySizeInBytes: UInt32
+    /// Backing megabyte for each megabyte of the 256 MB memory window, -1 for
+    /// no bank, or `decodedWithoutMemory` for a bank's empty second subbank.
+    /// The MC answers the latter without a bus error: loads read zero.
+    static let decodedWithoutMemory: Int32 = -2
+    var bankDecodeTable = [Int32](repeating: -1, count: 256)
     public let mainMemoryBytes: UnsafeMutablePointer<UInt8>
     public private(set) var bootPROMBytes: UnsafeMutablePointer<UInt8>
     public private(set) var bootPROMSizeInBytes: UInt32
@@ -53,9 +59,13 @@ public final class PhysicalAddressSpace {
     public var logsUnclaimedAccesses = false
 
     public init(mainMemorySizeInBytes: UInt32) {
+        precondition(mainMemorySizeInBytes % (4 << 20) == 0, "main memory must be a multiple of 4 MB")
         self.mainMemorySizeInBytes = mainMemorySizeInBytes
         mainMemoryBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(mainMemorySizeInBytes))
         mainMemoryBytes.initialize(repeating: 0, count: Int(mainMemorySizeInBytes))
+        for megabyteIndex in 0..<Int(mainMemorySizeInBytes >> 20) where megabyteIndex < 256 {
+            bankDecodeTable[megabyteIndex] = Int32(megabyteIndex) // contiguous until the MC is programmed
+        }
         bootPROMSizeInBytes = 0x1000
         bootPROMBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(bootPROMSizeInBytes))
         bootPROMBytes.initialize(repeating: 0, count: Int(bootPROMSizeInBytes))
@@ -88,9 +98,55 @@ public final class PhysicalAddressSpace {
     @inline(__always)
     public func mainMemoryOffset(forPhysicalAddress physicalAddress: UInt32) -> UInt32? {
         let offsetFromBase = physicalAddress &- PhysicalAddressSpace.mainMemoryPhysicalBase
-        if offsetFromBase < mainMemorySizeInBytes { return offsetFromBase }
+        if offsetFromBase < PhysicalAddressSpace.memoryBankDecodeWindowSize {
+            let backingMegabyte = bankDecodeTable[Int(offsetFromBase >> 20)]
+            if backingMegabyte >= 0 { return UInt32(backingMegabyte) << 20 | (offsetFromBase & 0xf_ffff) }
+            return nil
+        }
+        // The first 512 KB of physical space mirrors the start of bank 0 (exception vectors).
         if physicalAddress < PhysicalAddressSpace.lowMemoryAliasSize { return physicalAddress }
         return nil
+    }
+
+    // MARK: Memory banks
+
+    /// The SIMMs are modelled as four equal banks, bank n occupying backing
+    /// bytes n*bankSize ..< (n+1)*bankSize.
+    public static let memoryBankCount = 4
+    public var installedBankSizeInBytes: UInt32 { mainMemorySizeInBytes / UInt32(PhysicalAddressSpace.memoryBankCount) }
+
+    /// Rebuilds the 1 MB-granular decode of the 256 MB memory window from the
+    /// MC's bank descriptors. Each descriptor (16 bits) holds a valid flag
+    /// (0x2000), a two-subbank flag (0x4000), a declared size field (bits
+    /// 12:8, in 4 MB units minus one)
+    /// and a base address in 4 MB units (bits 7:0, address >> 22). Inside the
+    /// declared size the address wraps onto the installed SIMMs, because the
+    /// upper address lines of smaller SIMMs are not connected; the boot PROM
+    /// sizes memory by detecting that wrap. Unmapped addresses bus-error.
+    public func configureMemoryBanks(descriptors: [UInt16]) {
+        for megabyteIndex in 0..<bankDecodeTable.count { bankDecodeTable[megabyteIndex] = -1 }
+        let installedMegabytesPerBank = Int(installedBankSizeInBytes >> 20)
+        for (bankIndex, descriptor) in descriptors.enumerated().reversed() where bankIndex < PhysicalAddressSpace.memoryBankCount {
+            guard (descriptor & 0x2000) != 0, installedMegabytesPerBank > 0 else { continue }
+            let declaredMegabytes = (Int((descriptor >> 8) & 0x1f) + 1) * 4
+            let bankBase = UInt32(descriptor & 0xff) << 22
+            let firstWindowMegabyte = Int((bankBase &- PhysicalAddressSpace.mainMemoryPhysicalBase) >> 20)
+            // 0x4000 declares the bank as two subbanks (double-sided SIMMs), the
+            // second starting halfway through the declared size. The modelled
+            // SIMMs are single-sided, so that second half has no memory.
+            let declaresTwoSubbanks = (descriptor & 0x4000) != 0
+            let populatedMegabytes = declaresTwoSubbanks ? declaredMegabytes / 2 : declaredMegabytes
+            for declaredMegabyte in populatedMegabytes..<declaredMegabytes {
+                let windowMegabyte = firstWindowMegabyte + declaredMegabyte
+                guard windowMegabyte >= 0 && windowMegabyte < bankDecodeTable.count else { continue }
+                bankDecodeTable[windowMegabyte] = PhysicalAddressSpace.decodedWithoutMemory
+            }
+            for declaredMegabyte in 0..<populatedMegabytes {
+                let windowMegabyte = firstWindowMegabyte + declaredMegabyte
+                guard windowMegabyte >= 0 && windowMegabyte < bankDecodeTable.count else { continue }
+                bankDecodeTable[windowMegabyte] = Int32(bankIndex * installedMegabytesPerBank + declaredMegabyte % installedMegabytesPerBank)
+            }
+        }
     }
 
     // MARK: Loads
@@ -170,7 +226,14 @@ public final class PhysicalAddressSpace {
 
     // MARK: Devices and PROM
 
+    func isDecodedWithoutMemory(_ physicalAddress: UInt32) -> Bool {
+        let offsetFromBase = physicalAddress &- PhysicalAddressSpace.mainMemoryPhysicalBase
+        return offsetFromBase < PhysicalAddressSpace.memoryBankDecodeWindowSize
+            && bankDecodeTable[Int(offsetFromBase >> 20)] == PhysicalAddressSpace.decodedWithoutMemory
+    }
+
     private func readSlowPath(_ physicalAddress: UInt32, byteCount: Int) throws(PhysicalBusFault) -> UInt64 {
+        if isDecodedWithoutMemory(physicalAddress) { return 0 }
         let promOffset = physicalAddress &- PhysicalAddressSpace.bootPROMPhysicalBase
         if promOffset < PhysicalAddressSpace.bootPROMWindowSize {
             var assembledValue: UInt64 = 0
@@ -198,6 +261,7 @@ public final class PhysicalAddressSpace {
     }
 
     private func writeSlowPath(_ physicalAddress: UInt32, byteCount: Int, value: UInt64) throws(PhysicalBusFault) {
+        if isDecodedWithoutMemory(physicalAddress) { return }
         let promOffset = physicalAddress &- PhysicalAddressSpace.bootPROMPhysicalBase
         if promOffset < PhysicalAddressSpace.bootPROMWindowSize {
             return // The PROM ignores writes.

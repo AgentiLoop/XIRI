@@ -7,7 +7,9 @@
 //
 // Register semantics come from Zilog's Z80C30/Z85C30 SCC User Manual
 // (UM010901): WR0 commands, WR1 interrupt enables, WR9 master control,
-// RR0 status, RR3 interrupt-pending bits (readable on channel A only).
+// RR0 status, RR3 interrupt-pending bits (readable on channel A only),
+// WR14 local loopback (used by the PROM's keyboard/mouse diagnostic) and
+// the 85C30's WR7' with extended read-back of WR3/4/5/10.
 // Characters are transferred to and from the host immediately; baud-rate
 // timing is not modelled.
 
@@ -16,6 +18,9 @@ import Foundation
 public final class SerialChannel {
     public let channelName: String
     public var writeRegisters = [UInt8](repeating: 0, count: 16)
+    /// WR7' (85C30 extension, written through WR7 while WR15 D0 is set).
+    public var writeRegisterSevenPrime: UInt8 = 0x20
+    var extendedReadEnabled: Bool { (writeRegisterSevenPrime & 0x40) != 0 }
     var registerPointer = 0
     var receiveQueue: [UInt8] = []
     var hostInputQueue: [UInt8] = []
@@ -48,6 +53,7 @@ public final class SerialChannel {
 
     func resetChannel() {
         writeRegisters = [UInt8](repeating: 0, count: 16)
+        writeRegisterSevenPrime = 0x20
         registerPointer = 0
         receiveQueue.removeAll()
         transmitInterruptPending = false
@@ -107,13 +113,31 @@ public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevi
     }
 
     func writeData(_ channel: SerialChannel, _ byteValue: UInt8) {
-        channel.transmittedByteHandler?(byteValue)
+        let localLoopbackEnabled = (channel.writeRegisters[14] & 0x10) != 0
+        if localLoopbackEnabled {
+            // WR14 D4: the transmitter output is wired to the receiver input.
+            if (channel.writeRegisters[3] & 0x01) != 0 { channel.receiveQueue.append(byteValue) }
+            if channel.receiveInterruptsEnabled { channel.receiveInterruptPending = true }
+        } else {
+            channel.transmittedByteHandler?(byteValue)
+        }
         if channel.transmitInterruptsEnabled { channel.transmitInterruptPending = true }
     }
 
     func readControl(_ channel: SerialChannel) -> UInt8 {
         let selectedRegister = channel.registerPointer
         channel.registerPointer = 0
+        if channel.extendedReadEnabled {
+            // 85C30 extended read (WR7' D6): write registers read back.
+            switch selectedRegister {
+            case 4: return channel.writeRegisters[4]
+            case 5: return channel.writeRegisters[5]
+            case 9: return channel.writeRegisters[3]
+            case 11: return channel.writeRegisters[10]
+            case 14: return channel.writeRegisterSevenPrime
+            default: break
+            }
+        }
         switch selectedRegister {
         case 0, 4:
             channel.moveHostInputIntoReceiver()
@@ -187,6 +211,8 @@ public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevi
                 channelB.writeRegisters[9] = byteValue & 0x3f
             default: break
             }
+        case 7 where (channel.writeRegisters[15] & 0x01) != 0:
+            channel.writeRegisterSevenPrime = byteValue
         default:
             channel.writeRegisters[selectedRegister] = byteValue
             if selectedRegister == 1 {

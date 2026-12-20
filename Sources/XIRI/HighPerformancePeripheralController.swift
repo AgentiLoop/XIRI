@@ -6,7 +6,10 @@
 //   0x0000-0x0087  Ethernet DMA channel registers (kept as storage; the
 //                  Seeq 8003 behind them is not fitted)
 //   0x0088-0x009f  SCSI DMA channel      (WesternDigitalSCSIController)
+//   0x0100-0x011f  Seeq 8003 Ethernet controller registers (SeeqEthernetController)
 //   0x0120-0x0127  WD33C93A SCSI controller: address/aux status, data
+//   0x0180-0x01b7  Hollywood audio DSP registers  (storage only)
+//   0x60000-0x7ffff Hollywood DSP SRAM, 24-bit words in 32-bit slots (storage)
 //   0x00c0  endianness / revision      (HPC1_BIGENDIAN, revision 1.5 in bits 7:6)
 //   0x01bf  auxiliary register         (console LED, serial EEPROM pins)
 //   0x50000 system ID / board revision (read at physical 0x1fbd0000)
@@ -23,6 +26,9 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
 
     var dmaChannelRegisters = [UInt32](repeating: 0, count: 0xc0 / 4)
     public let scsiController: WesternDigitalSCSIController
+    public let ethernetController = SeeqEthernetController()
+    var audioProcessorRegisters = [UInt32](repeating: 0, count: 0x38 / 4)
+    var audioProcessorStaticMemory = [UInt32](repeating: 0, count: 0x20000 / 4)
 
     public init(scsiController: WesternDigitalSCSIController) {
         self.scsiController = scsiController
@@ -33,7 +39,9 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         switch offset {
         case 0x0088..<0x00a0:
             return UInt64(scsiController.readDMARegister(offset: offset & ~3))
-        case 0x011c..<0x0124:
+        case 0x0100..<0x0120:
+            return UInt64(ethernetController.readRegister(index: Int((offset - 0x100) >> 2)))
+        case 0x0120..<0x0124:
             let value = scsiController.readChipRegister(isDataRegister: false)
             return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
         case 0x0124..<0x0128:
@@ -41,6 +49,10 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
         case 0x0000..<0x00c0:
             return UInt64(dmaChannelRegisters[Int(offset >> 2)])
+        case 0x0180..<0x01b8:
+            return UInt64(audioProcessorRegisters[Int((offset - 0x180) >> 2)])
+        case 0x60000..<0x80000:
+            return UInt64(audioProcessorStaticMemory[Int((offset - 0x60000) >> 2)])
         case 0x00c0...0x00c3:
             let revisionOneAndAHalf: UInt32 = 1 << 6
             return UInt64(revisionOneAndAHalf)
@@ -59,7 +71,10 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         case 0x0088..<0x00a0:
             scsiController.writeDMARegister(offset: offset & ~3, value: UInt32(truncatingIfNeeded: value))
             return true
-        case 0x011c..<0x0124:
+        case 0x0100..<0x0120:
+            ethernetController.writeRegister(index: Int((offset - 0x100) >> 2), value: UInt8(truncatingIfNeeded: value))
+            return true
+        case 0x0120..<0x0124:
             scsiController.writeChipRegister(isDataRegister: false, value: UInt8(truncatingIfNeeded: byteCount == 1 ? value : value >> 8))
             return true
         case 0x0124..<0x0128:
@@ -67,6 +82,12 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             return true
         case 0x0000..<0x00c0:
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)
+            return true
+        case 0x0180..<0x01b8:
+            audioProcessorRegisters[Int((offset - 0x180) >> 2)] = UInt32(truncatingIfNeeded: value)
+            return true
+        case 0x60000..<0x80000:
+            audioProcessorStaticMemory[Int((offset - 0x60000) >> 2)] = UInt32(truncatingIfNeeded: value) & 0x00ff_ffff
             return true
         case 0x00c0...0x00c3:
             return true
@@ -83,24 +104,47 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
     }
 }
 
-/// A 93CS56-style Microwire EEPROM (128 x 16 bits). Read command only; other
-/// commands are accepted and ignored. Holds the board's identity words.
+/// A 93CS56 Microwire serial EEPROM (128 x 16 bits), the Indigo's NVRAM.
+/// Commands follow the 93C56 data sheet: start bit, 2-bit opcode, 8-bit
+/// address (A7 ignored), then for WRITE/WRAL 16 data bits, MSB first.
+///   10 READ   01 WRITE   11 ERASE   00 + address 11xxxxxx EWEN,
+///   00xxxxxx EWDS, 10xxxxxx ERAL, 01xxxxxx WRAL.
+/// DO presents a dummy 0 then the 16 data bits of a READ; after a write it
+/// reads 1 (ready) because programming completes instantly.
 public final class MicrowireSerialEEPROM {
     public var storedWords = [UInt16](repeating: 0xffff, count: 128)
-    var chipSelectWasHigh = false
+    /// Called after every change so the contents can be saved to disk.
+    public var contentsChangedHandler: (([UInt16]) -> Void)?
     var serialClockWasHigh = false
     var shiftedInBits: UInt32 = 0
     var shiftedInBitCount = 0
     var outputWord: UInt16 = 0
     var outputBitsRemaining = 0
+    var writesEnabled = false
+    var pendingWriteAddress: Int?
+    var pendingWriteAll = false
     public private(set) var dataOutputLevel = true
 
     public init() {}
 
+    public func loadContents(bigEndianBytes bytes: [UInt8]) {
+        for wordIndex in 0..<min(128, bytes.count / 2) {
+            storedWords[wordIndex] = UInt16(bytes[wordIndex * 2]) << 8 | UInt16(bytes[wordIndex * 2 + 1])
+        }
+    }
+
+    public var contentsAsBigEndianBytes: [UInt8] { storedWords.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xff)] } }
+
+    func resetCommandState() {
+        shiftedInBits = 0; shiftedInBitCount = 0; outputBitsRemaining = 0
+        pendingWriteAddress = nil; pendingWriteAll = false
+    }
+
     func updatePins(chipSelect: Bool, serialClock: Bool, dataInput: Bool) {
-        defer { chipSelectWasHigh = chipSelect; serialClockWasHigh = serialClock }
+        defer { serialClockWasHigh = serialClock }
         guard chipSelect else {
-            shiftedInBits = 0; shiftedInBitCount = 0; outputBitsRemaining = 0; dataOutputLevel = true
+            resetCommandState()
+            dataOutputLevel = true
             return
         }
         guard serialClock && !serialClockWasHigh else { return } // act on rising edges
@@ -109,20 +153,47 @@ public final class MicrowireSerialEEPROM {
             dataOutputLevel = ((outputWord >> UInt16(outputBitsRemaining)) & 1) != 0
             return
         }
-        if shiftedInBitCount == 0 && !dataInput { return } // wait for the start bit
+        let receivingWriteData = pendingWriteAddress != nil || pendingWriteAll
+        if shiftedInBitCount == 0 && !dataInput && !receivingWriteData { return } // wait for the start bit
         shiftedInBits = (shiftedInBits << 1) | (dataInput ? 1 : 0)
         shiftedInBitCount += 1
-        // Start bit + 2 opcode bits + 8 address bits (93CS56 uses 8 address bits).
-        if shiftedInBitCount == 11 {
-            let opcode = (shiftedInBits >> 8) & 3
-            let address = Int(shiftedInBits & 0x7f)
-            if opcode == 2 {
-                outputWord = storedWords[address]
-                outputBitsRemaining = 16
-                dataOutputLevel = false // dummy zero bit precedes the data
+        if pendingWriteAddress != nil || pendingWriteAll {
+            guard shiftedInBitCount == 16 else { return }
+            let dataWord = UInt16(truncatingIfNeeded: shiftedInBits)
+            if writesEnabled {
+                if pendingWriteAll { for index in 0..<128 { storedWords[index] = dataWord } }
+                else if let address = pendingWriteAddress { storedWords[address] = dataWord }
+                contentsChangedHandler?(storedWords)
             }
-            shiftedInBits = 0
+            resetCommandState()
+            dataOutputLevel = true
+            return
+        }
+        guard shiftedInBitCount == 11 else { return }
+        let opcode = (shiftedInBits >> 8) & 3
+        let addressField = Int(shiftedInBits & 0xff)
+        let address = addressField & 0x7f
+        shiftedInBits = 0
+        shiftedInBitCount = 0
+        switch opcode {
+        case 2: // READ
+            outputWord = storedWords[address]
+            outputBitsRemaining = 16
+            dataOutputLevel = false // dummy zero bit precedes the data
+        case 1: // WRITE: 16 data bits follow
+            pendingWriteAddress = address
             shiftedInBitCount = 0
+        case 3: // ERASE
+            if writesEnabled { storedWords[address] = 0xffff; contentsChangedHandler?(storedWords) }
+            dataOutputLevel = true
+        default:
+            switch addressField >> 6 {
+            case 3: writesEnabled = true
+            case 0: writesEnabled = false
+            case 2: if writesEnabled { storedWords = [UInt16](repeating: 0xffff, count: 128); contentsChangedHandler?(storedWords) }
+            default: pendingWriteAll = true; shiftedInBitCount = 0
+            }
+            dataOutputLevel = true
         }
     }
 }

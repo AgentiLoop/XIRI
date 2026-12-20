@@ -21,6 +21,13 @@ import Foundation
 
 public final class LightEntryGraphics: MemoryMappedDevice {
     public static let physicalAddress: UInt32 = 0x1f3f_0000
+    /// The board occupies the whole graphics slot: the GIO bus does not time
+    /// out anywhere in 0x1f000000-0x1f3fffff, which the boot PROM relies on
+    /// when it looks for the GR2 board's HQ2 magic number at 0x1f06a07c.
+    /// Only the first REX window at 0x1f3f0000 holds registers.
+    public static let graphicsSlotAddress: UInt32 = 0x1f00_0000
+    public static let graphicsSlotLength: UInt32 = 0x0040_0000
+    static let registerWindowOffsetInSlot: UInt32 = 0x003f_0000
     public static let screenWidth = 1024
     public static let screenHeight = 768
 
@@ -57,7 +64,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
 
     // MARK: Registers
 
-    public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+    public func readRegister(offset slotOffset: UInt32, byteCount: Int) -> UInt64? {
+        let offset = slotOffset &- LightEntryGraphics.registerWindowOffsetInSlot
+        guard offset < 0x8000 else { return 0 }
         let pageOneSet: UInt32 = 0x4790, pageOneGo: UInt32 = 0x4f90
         if offset >= pageOneSet && offset < pageOneSet + 0x80 || offset >= pageOneGo && offset < pageOneGo + 0x80 {
             let register = offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet
@@ -86,7 +95,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         return 0
     }
 
-    public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+    public func writeRegister(offset slotOffset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        let offset = slotOffset &- LightEntryGraphics.registerWindowOffsetInSlot
+        guard offset < 0x8000 else { return true }
         let word = UInt32(truncatingIfNeeded: value)
         let pageOneSet: UInt32 = 0x4790, pageOneGo: UInt32 = 0x4f90
         if offset >= pageOneSet && offset < pageOneSet + 0x80 || offset >= pageOneGo && offset < pageOneGo + 0x80 {

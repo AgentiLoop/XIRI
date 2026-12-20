@@ -8,6 +8,7 @@ let usageText = """
 usage: xiri [options]
   --kernel <file>        load an ELF or ECOFF kernel and start it with the built-in ARCS firmware
   --prom <file>          boot a real IP20 boot PROM image instead
+  --nvram <file>         256-byte NVRAM image (created/updated when the PROM saves settings)
   --disk <file>          SCSI hard disk image at ID 1 (use --scsi for other IDs)
   --cdrom <file>         SCSI CD-ROM image at ID 4
   --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID
@@ -21,6 +22,7 @@ usage: xiri [options]
   --keyboard-at <n>=<text>  type <text> on the SGI keyboard after n million instructions (repeatable)
   --screenshot <file.png>  save the Entry graphics screen when the run stops
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
+  --window               show the graphics screen in a window (keys go to the SGI keyboard)
   --no-graphics          remove the Entry graphics board
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
@@ -31,6 +33,7 @@ var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
 var screenshotPath: String?
+var showsWindow = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var triggeredInputs: [(trigger: String, text: String)] = []
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
@@ -43,6 +46,7 @@ while !commandLineArguments.isEmpty {
     switch option {
     case "--kernel": configuration.kernelImagePath = nextValue()
     case "--prom": configuration.bootPROMImagePath = nextValue()
+    case "--nvram": configuration.nonvolatileMemoryImagePath = nextValue()
     case "--disk": configuration.scsiDevices.append((1, nextValue(), .hardDisk))
     case "--cdrom": configuration.scsiDevices.append((4, nextValue(), .compactDiscReader))
     case "--scsi":
@@ -77,6 +81,7 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.removeAll { $0.name == "ConsoleOut" || $0.name == "ConsoleIn" }
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
         configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
+    case "--window": showsWindow = true
     case "--no-graphics": configuration.hasEntryGraphics = false
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
@@ -146,28 +151,35 @@ if let text = scriptedInput {
     inputThread.start()
 }
 
-let startTime = Date()
-var executedSoFar: UInt64 = 0
-while executedSoFar < instructionLimit {
-    let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
-    let stillRunning = machine.run(instructionCount: chunk)
-    while let next = scheduledKeyboardText.first, machine.processor.executedInstructionCount >= next.atInstruction {
-        for character in next.text.utf8 { machine.keyboard.typeCharacter(character) }
-        scheduledKeyboardText.removeFirst()
+func runEmulationAndReport() {
+    let startTime = Date()
+    var executedSoFar: UInt64 = 0
+    while executedSoFar < instructionLimit {
+        let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
+        let stillRunning = machine.run(instructionCount: chunk)
+        while let next = scheduledKeyboardText.first, machine.processor.executedInstructionCount >= next.atInstruction {
+            for character in next.text.utf8 { machine.keyboard.typeCharacter(character) }
+            scheduledKeyboardText.removeFirst()
+        }
+        executedSoFar += chunk
+        flushConsoleOutput()
+        if !stillRunning { break }
     }
-    executedSoFar += chunk
     flushConsoleOutput()
-    if !stillRunning { break }
-}
-flushConsoleOutput()
-if let path = screenshotPath {
-    if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: path) {
-        FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)
+    if let path = screenshotPath {
+        if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: path) {
+            FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)
+        }
     }
+    let elapsedSeconds = Date().timeIntervalSince(startTime)
+    let millionsPerSecond = Double(machine.processor.executedInstructionCount) / max(elapsedSeconds, 0.001) / 1e6
+    let reason = machine.stopReason ?? "instruction limit reached"
+    FileHandle.standardError.write(String(format: "\r\nxiri: stopped (%@) after %llu instructions, %.1f MIPS, PC 0x%08x\r\n",
+                                          reason, machine.processor.executedInstructionCount, millionsPerSecond, machine.processor.programCounter).data(using: .utf8)!)
 }
-let elapsedSeconds = Date().timeIntervalSince(startTime)
-let millionsPerSecond = Double(machine.processor.executedInstructionCount) / max(elapsedSeconds, 0.001) / 1e6
-let reason = machine.stopReason ?? "instruction limit reached"
-FileHandle.standardError.write(String(format: "\r\nxiri: stopped (%@) after %llu instructions, %.1f MIPS, PC 0x%08x\r\n",
-                                      reason, machine.processor.executedInstructionCount, millionsPerSecond, machine.processor.programCounter).data(using: .utf8)!)
+
+if showsWindow {
+    DisplayWindowApplication.run(machine: machine, emulationLoop: runEmulationAndReport)
+}
+runEmulationAndReport()
 exit(0)

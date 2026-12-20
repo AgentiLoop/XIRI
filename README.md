@@ -49,7 +49,17 @@ image.iso` attaches a CD-ROM at SCSI ID 4.
 `--when '<console text>=<keys>'` types keys once the console has printed some text, for
 unattended runs; `\n` stands for Return.
 
-A real Indigo boot PROM dump can be started instead with `--prom ip20prom.bin`.
+### Real boot PROM
+
+A real IP20 boot PROM image runs its power-on diagnostics and reaches the System
+Maintenance Menu on serial port 1:
+
+```sh
+.build/release/xiri --prom indigo_r4400/ip20prom.070-8116-005.bin --nvram images/nvram.bin --disk disk.img
+```
+
+Dumps with byte-reversed 32-bit words are detected and corrected. `--nvram` keeps the
+PROM's settings (93CS56 EEPROM) between runs. PROM images are not part of this repository.
 Options: `--memory <MB>`, `--arg <text>`, `--env NAME=VALUE`, `--instructions <n>`,
 `--input <text>`, `--trace-bus`, `--trace-firmware`. See `xiri --help`.
 

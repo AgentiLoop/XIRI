@@ -10,6 +10,8 @@ public final class IndigoMachine {
     public struct Configuration {
         public var mainMemorySizeInMegabytes: UInt32 = 64
         public var bootPROMImagePath: String?
+        /// 256-byte NVRAM (93CS56 serial EEPROM) image; loaded at start, rewritten when the guest changes it.
+        public var nonvolatileMemoryImagePath: String?
         public var kernelImagePath: String?
         public var kernelArguments: [String] = []
         public var environmentVariables: [(name: String, value: String)] = [
@@ -89,11 +91,23 @@ public final class IndigoMachine {
         physicalAddressSpace.attachDevice(keyboardMouseSerialController, physicalStart: IndigoMachine.keyboardMouseSerialAddress, length: 0x10, name: "SCC0")
         physicalAddressSpace.attachDevice(serialPortsController, physicalStart: IndigoMachine.serialPortsAddress, length: 0x10, name: "SCC1")
         physicalAddressSpace.attachDevice(realTimeClock, physicalStart: IndigoMachine.realTimeClockAddress, length: 0x200, name: "DP8573A")
+        if let nvramPath = configuration.nonvolatileMemoryImagePath {
+            let eeprom = peripheralController.serialEEPROM
+            if let bytes = FileManager.default.contents(atPath: nvramPath) { eeprom.loadContents(bigEndianBytes: [UInt8](bytes)) }
+            eeprom.contentsChangedHandler = { [eeprom] _ in
+                FileManager.default.createFile(atPath: nvramPath, contents: Data(eeprom.contentsAsBigEndianBytes))
+            }
+        }
         keyboard = SiliconGraphicsKeyboard(serialChannel: keyboardMouseSerialController.channelA)
         keyboardMouseSerialController.channelA.transmittedByteHandler = { [keyboard] byte in keyboard.receiveControlByte(byte) }
         if configuration.hasEntryGraphics {
-            physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.physicalAddress, length: 0x8000, name: "LG1")
+            physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.graphicsSlotAddress,
+                                              length: LightEntryGraphics.graphicsSlotLength, name: "LG1")
         }
+        memoryController.memoryBankConfigurationHandler = { [physicalAddressSpace] descriptors in
+            physicalAddressSpace.configureMemoryBanks(descriptors: descriptors)
+        }
+        physicalAddressSpace.configureMemoryBanks(descriptors: memoryController.memoryBankDescriptors)
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
@@ -133,7 +147,7 @@ public final class IndigoMachine {
         processor.resetProcessor()
         if let promPath = configuration.bootPROMImagePath {
             let promBytes = try [UInt8](Data(contentsOf: URL(fileURLWithPath: promPath)))
-            physicalAddressSpace.installBootPROMImage(promBytes)
+            physicalAddressSpace.installBootPROMImage(IndigoMachine.bigEndianBootPROMImage(promBytes))
             processor.jump(to: 0xbfc0_0000)
             return
         }
@@ -159,6 +173,21 @@ public final class IndigoMachine {
         processor.writeGeneralRegister(29, MIPSProcessor.signExtendWord(AdvancedRISCComputingFirmware.firmwareStackTopAddress))
         processor.writeGeneralRegister(31, MIPSProcessor.signExtendWord(0xbfc0_0000))
         processor.jump(to: entryPoint)
+    }
+
+    /// The reset vector holds a `j` instruction (opcode 2). Dumps made with
+    /// a little-endian reader store each 32-bit word byte-reversed; such
+    /// images are recognised by finding the opcode in the last byte instead.
+    public static func bigEndianBootPROMImage(_ promBytes: [UInt8]) -> [UInt8] {
+        guard promBytes.count >= 4, promBytes[0] >> 2 != 0x02, promBytes[3] >> 2 == 0x02 else { return promBytes }
+        var swappedBytes = promBytes
+        for wordStart in stride(from: 0, to: promBytes.count - 3, by: 4) {
+            swappedBytes[wordStart] = promBytes[wordStart + 3]
+            swappedBytes[wordStart + 1] = promBytes[wordStart + 2]
+            swappedBytes[wordStart + 2] = promBytes[wordStart + 1]
+            swappedBytes[wordStart + 3] = promBytes[wordStart]
+        }
+        return swappedBytes
     }
 
     /// Without a PROM image the PROM window holds service calls that report
