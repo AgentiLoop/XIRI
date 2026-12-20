@@ -125,7 +125,13 @@ public final class MicrowireSerialEEPROM {
     var pendingWriteAll = false
     public private(set) var dataOutputLevel = true
 
-    public init() {}
+    public init() {
+        // Factory Ethernet identity at EEPROM bytes 250...255. The IP20 PROM
+        // requires the SGI prefix before publishing its eaddr variable.
+        storedWords[125] = 0x0800
+        storedWords[126] = 0x6912
+        storedWords[127] = 0x3456
+    }
 
     public func loadContents(bigEndianBytes bytes: [UInt8]) {
         for wordIndex in 0..<min(128, bytes.count / 2) {
