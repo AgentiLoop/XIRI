@@ -51,8 +51,9 @@ final class SCSIControllerTests: XCTestCase {
     func testSelectAndTransferReadsSectorByDMA() throws {
         let (controller, space) = try makeController()
         // One HPC1 descriptor at 0x08001000: 512 bytes into 0x08002000, end of chain.
-        try space.writeWord(0x0800_1000, 0x8000_0200)
-        try space.writeWord(0x0800_1004, 0x0800_2000)
+        // Upper bits of both words carry leftovers, as the IP20 PROM leaves them.
+        try space.writeWord(0x0800_1000, 0xbfc4_0200)
+        try space.writeWord(0x0800_1004, 0xb800_2000)
         try space.writeWord(0x0800_1008, 0)
         controller.writeDMARegister(offset: 0x90, value: 0x0800_1000)
         controller.writeDMARegister(offset: 0x94, value: 0x80 | 0x10)   // active, device to memory

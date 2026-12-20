@@ -13,8 +13,8 @@
 // HPC offset 0x122, data register at 0x126; DMA channel registers at 0x88
 // (byte count), 0x8c (current buffer), 0x90 (next descriptor), 0x94
 // (control: 0x01 reset, 0x02 flush, 0x10 device-to-memory, 0x80 active).
-// HPC1 descriptors are three words: control/byte count (bit 31 = end of
-// chain), buffer address, next descriptor address.
+// HPC1 descriptors are three words: byte count, buffer address (bit 31 =
+// end of chain), next descriptor address.
 //
 // Targets respond instantly; the CPU interrupt line is raised a short
 // emulated time after the chip posts an interrupt, as real hardware does.
@@ -580,11 +580,12 @@ public final class WesternDigitalSCSIController: TimedDevice {
     public func writeDMARegister(offset: UInt32, value: UInt32) {
         switch offset {
         case 0x88: dmaByteCount = value
-        case 0x8c: dmaCurrentBufferPointer = value
+        case 0x8c: dmaCurrentBufferPointer = value & 0x0fff_ffff
         case 0x90:
-            dmaNextDescriptorPointer = value
+            dmaNextDescriptorPointer = value & 0x0fff_ffff
             dmaDescriptorLoaded = false
         case 0x94:
+            if tracesCommands { FileHandle.standardError.write("xiri: hpc dma control 0x\(String(value, radix: 16)) remaining=\(transferRemainingThisCommand) tc=\(transferCount)\n".data(using: .utf8)!) }
             if (value & WesternDigitalSCSIController.dmaControlReset) != 0 {
                 dmaControl = 0
                 dmaDescriptorLoaded = false
@@ -605,17 +606,22 @@ public final class WesternDigitalSCSIController: TimedDevice {
     }
 
     func loadNextDescriptor() {
-        let descriptorAddress = dmaNextDescriptorPointer & 0x1fff_ffff
+        let descriptorAddress = dmaNextDescriptorPointer & 0x0fff_ffff
         guard let controlWord = try? physicalAddressSpace.readWord(descriptorAddress),
               let bufferAddress = try? physicalAddressSpace.readWord(descriptorAddress + 4),
               let nextAddress = try? physicalAddressSpace.readWord(descriptorAddress + 8) else {
             dmaControl &= ~WesternDigitalSCSIController.dmaControlActive
             return
         }
-        dmaByteCount = controlWord & 0x8000_3fff
-        dmaCurrentBufferPointer = bufferAddress
-        dmaCurrentDescriptorIsLast = (controlWord & 0x8000_0000) != 0 || nextAddress == 0
-        dmaNextDescriptorPointer = nextAddress
+        if tracesCommands { FileHandle.standardError.write("xiri: hpc dma descriptor @0x\(String(descriptorAddress, radix: 16)): ctl=0x\(String(controlWord, radix: 16)) buf=0x\(String(bufferAddress, radix: 16)) next=0x\(String(nextAddress, radix: 16))\n".data(using: .utf8)!) }
+        // HPC1: word 0 holds the byte count in bits 12:0 (the upper bits are
+        // not looked at, and the PROM leaves leftovers there); word 1 holds
+        // the 28-bit physical buffer address, end-of-chain in bit 31, and
+        // ignored bits 30:28.
+        dmaByteCount = controlWord & 0x1fff
+        dmaCurrentBufferPointer = bufferAddress & 0x0fff_ffff
+        dmaCurrentDescriptorIsLast = (bufferAddress & 0x8000_0000) != 0 || (nextAddress & 0x0fff_ffff) == 0
+        dmaNextDescriptorPointer = nextAddress & 0x0fff_ffff
         dmaDescriptorLoaded = true
     }
 
@@ -631,7 +637,7 @@ public final class WesternDigitalSCSIController: TimedDevice {
         guard transferInProgress, transferUsesDirectMemoryAccess else { return }
         while transferRemainingThisCommand > 0 && dmaActive {
             if !dmaDescriptorLoaded { loadNextDescriptor(); if !dmaActive { break } }
-            var segmentRemaining = Int(dmaByteCount & 0x3fff)
+            var segmentRemaining = Int(dmaByteCount & 0x1fff)
             if segmentRemaining == 0 {
                 if dmaCurrentDescriptorIsLast { dmaControl &= ~WesternDigitalSCSIController.dmaControlActive; break }
                 dmaDescriptorLoaded = false
@@ -651,6 +657,11 @@ public final class WesternDigitalSCSIController: TimedDevice {
                 dmaCurrentBufferPointer &+= 1
                 segmentRemaining -= 1
                 movedThisRound += 1
+            }
+            if tracesCommands && movedThisRound > 0 {
+                let start = (dmaCurrentBufferPointer &- UInt32(movedThisRound)) & 0x1fff_ffff
+                let head = physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: start, byteCount: min(8, movedThisRound))
+                FileHandle.standardError.write("xiri: hpc dma moved \(movedThisRound) to 0x\(String(start, radix: 16)) head=\(head.map { String(format: "%02x", $0) }.joined())\n".data(using: .utf8)!)
             }
             dmaByteCount = (dmaByteCount & 0x8000_0000) | UInt32(segmentRemaining)
             if movedThisRound == 0 { break }
