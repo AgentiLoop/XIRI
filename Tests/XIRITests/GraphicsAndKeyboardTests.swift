@@ -303,6 +303,61 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         graphics.plot(0, 0, 9)
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff01_1121, "host bank selection must not switch the video palette")
     }
+    func testDisplayIDRunsSelectPaletteBanksAtExactBoundaries() {
+        let graphics = LightEntryGraphics()
+        func word(_ element: Int, _ address: Int, _ value: Int) {
+            graphics.videoControllerElements[element][address] = UInt8(truncatingIfNeeded: value >> 8)
+            graphics.videoControllerElements[element][address + 1] = UInt8(truncatingIfNeeded: value)
+        }
+        word(0, 0x40, 0x900); word(0, 0x42, 0x904)
+        word(2, 0x900, 0x2000); word(2, 0x902, 0x2010)
+        word(2, 0x2000, 3)
+        word(2, 0x2002, 4)
+        word(2, 0x2004, (198 << 5) | 5)
+        word(2, 0x2006, (812 << 5) | 4)
+        word(2, 0x2010, 1); word(2, 0x2012, 6)
+        word(1, 8, 0x0304); word(1, 10, 0x0308); word(1, 12, 0x030c)
+        for bank in 0..<4 { graphics.palette[bank * 256] = UInt32(bank + 1) * 0x112233 }
+        let pixels = graphics.renderTrueColorPixels()
+        for x in [0, 197, 812, 1023] { XCTAssertEqual(pixels[x], 0xff22_4466) }
+        for x in [198, 811] { XCTAssertEqual(pixels[x], 0xff33_6699) }
+        XCTAssertEqual(pixels[1024], 0xff44_88cc)
+        XCTAssertEqual(pixels[2047], 0xff44_88cc)
+        XCTAssertEqual(pixels[2048], 0xff11_2233, "past the DID table end, use bank zero")
+    }
+
+    func testModeAndPixelMaskWritesRefreshUnchangedFramebuffer() {
+        let graphics = LightEntryGraphics()
+        func port(_ register: UInt32, _ function: UInt32, _ value: UInt64) {
+            select(graphics, function)
+            _ = graphics.writeRegister(offset: goWindow + register, byteCount: 4, value: value)
+        }
+        func vc(_ address: Int, _ element: UInt32, _ bytes: [UInt8]) {
+            port(0x60, 5, UInt64(address >> 8)); port(0x60, 4, UInt64(address & 255))
+            for byte in bytes { port(0x60, element, UInt64(byte)) }
+        }
+        graphics.plot(0, 0, 0x81)
+        graphics.palette[0x181] = 0x123456
+        graphics.palette[0x281] = 0xabcdef
+        graphics.palette[0x201] = 0x654321
+        vc(0x40, 0, [9, 0, 9, 2])
+        vc(0x900, 2, [0x20, 0])
+        vc(0x2000, 2, [0, 1, 0, 4])
+        vc(8, 1, [3, 4])
+        let original = graphics.frameBuffer
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff12_3456)
+        var generation = graphics.frameBufferGeneration
+        vc(9, 1, [8])
+        XCTAssertGreaterThan(graphics.frameBufferGeneration, generation)
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xffab_cdef)
+        generation = graphics.frameBufferGeneration
+        port(0x58, 2, 0x7f)
+        XCTAssertGreaterThan(graphics.frameBufferGeneration, generation)
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff65_4321)
+        XCTAssertEqual(graphics.frameBuffer, original)
+    }
+
+
 
     func testControlRegisterTransfersAdvanceAddress() {
         let graphics = LightEntryGraphics()
