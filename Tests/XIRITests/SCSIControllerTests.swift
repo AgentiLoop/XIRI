@@ -72,7 +72,7 @@ final class SCSIControllerTests: XCTestCase {
         XCTAssertEqual(controller.readDMARegister(offset: 0x94) & 0x80, 0, "DMA finished")
     }
 
-ChainedDMAWritesAndReadsWithoutChangingAdjacentSectors() throws {
+    func testChainedDMAWritesAndReadsWithoutChangingAdjacentSectors() throws {
         let (controller, space) = try makeController()
         let expected = (0..<1536).map { UInt8(truncatingIfNeeded: ($0 * 37) ^ ($0 >> 8)) }
         let segments: [(UInt32, Int)] = [(0x0800_2ff3, 13), (0x0800_4000, 1000), (0x0800_6007, 523)]
@@ -116,8 +116,6 @@ ChainedDMAWritesAndReadsWithoutChangingAdjacentSectors() throws {
         XCTAssertEqual(Array(disk[3584..<4096]), [UInt8](repeating: 0, count: 512))
         XCTAssertEqual(Array(disk[512..<522]), Array("SECTOR-ONE".utf8))
     }
-
-    func test
 
     func testPhaseByPhaseInquiryWithProgrammedIO() throws {
         let (controller, _) = try makeController()
