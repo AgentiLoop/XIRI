@@ -11,8 +11,8 @@ import Foundation
 public final class RealTimeClock: MemoryMappedDevice {
     var clockRegisters = [UInt8](repeating: 0, count: 32)
     var batteryBackedRAM = [UInt8](repeating: 0, count: 0x200)
-    /// IRIX stores years relative to 1940 in this clock (NetBSD dpclock.c, FROM_IRIX_YEAR).
-    static let irixYearBase = 1940
+    /// The unpatched IRIX 5.3 IP20 clock uses years since 1970.
+    static let irixYearBase = 1970
 
     public init() {
         clockRegisters[0x01] = 0x04 // real-time mode: 24-hour clock running
