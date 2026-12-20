@@ -189,6 +189,30 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(Array(graphics.frameBuffer[0..<2]), [0x3f, 4])
     }
 
+    func testDescendingCopyCoversEveryColumnWithoutOverlapSmearing() {
+        let graphics = LightEntryGraphics()
+        for x in 0..<40 { graphics.plot(x, 10, UInt8(x + 1)) }
+        write(graphics, 0x0c, 31); write(graphics, 0x84, 16)
+        write(graphics, 0x1c, 10); write(graphics, 0x88, 10)
+        write(graphics, 0x00, 0x3008_0329)
+        write(graphics, 0x834, 0xfff0_0000)
+        XCTAssertEqual(Array(graphics.frameBuffer[10 * 1024 + 16...10 * 1024 + 31]), Array(UInt8(1)...UInt8(16)))
+        XCTAssertEqual(graphics.pixel(15, 10), 16)
+        XCTAssertEqual(graphics.pixel(32, 10), 33)
+    }
+
+    func testNonBlockCopyDoesNotCopyStaleRows() {
+        let graphics = LightEntryGraphics()
+        for y in 0..<20 { for x in 0..<8 { graphics.plot(x, y, UInt8(y + 1)) } }
+        write(graphics, 0x0c, 8); write(graphics, 0x84, 15)
+        write(graphics, 0x1c, 10); write(graphics, 0x88, 19)
+        write(graphics, 0x00, 0x3008_0121)
+        write(graphics, 0x834, 0xfff8_0000)
+        XCTAssertEqual(Array(graphics.frameBuffer[10 * 1024 + 8...10 * 1024 + 15]), [UInt8](repeating: 11, count: 8))
+        XCTAssertEqual(graphics.pixel(8, 11), 0)
+        XCTAssertEqual(graphics.pixel(8, 19), 0)
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)
