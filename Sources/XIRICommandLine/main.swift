@@ -18,6 +18,9 @@ usage: xiri [options]
   --instructions <n>     stop after n instructions (default: run until halted)
   --input <text>         type this text into the console (\\n for return) instead of the terminal
   --when <trigger>=<text>  type <text> once the console has printed <trigger> (repeatable, in order)
+  --screenshot <file.png>  save the Entry graphics screen when the run stops
+  --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
+  --no-graphics          remove the Entry graphics board
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
 Press Ctrl-] to quit.
@@ -26,6 +29,7 @@ Press Ctrl-] to quit.
 var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
+var screenshotPath: String?
 var triggeredInputs: [(trigger: String, text: String)] = []
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
@@ -60,6 +64,12 @@ while !commandLineArguments.isEmpty {
         guard let separator = rule.firstIndex(of: "=") else { FileHandle.standardError.write("xiri: --when expects trigger=text\n".data(using: .utf8)!); exit(2) }
         triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
         if scriptedInput == nil { scriptedInput = "" }
+    case "--screenshot": screenshotPath = nextValue()
+    case "--video":
+        configuration.environmentVariables.removeAll { $0.name == "ConsoleOut" || $0.name == "ConsoleIn" }
+        configuration.environmentVariables.append(("ConsoleOut", "video()"))
+        configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
+    case "--no-graphics": configuration.hasEntryGraphics = false
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
     case "-h", "--help": print(usageText); exit(0)
@@ -138,6 +148,11 @@ while executedSoFar < instructionLimit {
     if !stillRunning { break }
 }
 flushConsoleOutput()
+if let path = screenshotPath {
+    if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: path) {
+        FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)
+    }
+}
 let elapsedSeconds = Date().timeIntervalSince(startTime)
 let millionsPerSecond = Double(machine.processor.executedInstructionCount) / max(elapsedSeconds, 0.001) / 1e6
 let reason = machine.stopReason ?? "instruction limit reached"

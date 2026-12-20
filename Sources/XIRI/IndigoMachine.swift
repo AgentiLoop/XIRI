@@ -26,6 +26,8 @@ public final class IndigoMachine {
         /// convention puts the system disk at ID 1 and the CD-ROM at ID 4.
         public var scsiDevices: [(identifier: Int, imagePath: String, kind: SCSIStorageDevice.DeviceKind)] = []
         public var tracesSCSI = false
+        /// Fit the Entry (LG1) graphics board. With ConsoleOut=video() the guest uses it as console.
+        public var hasEntryGraphics = true
         public var tracesUnclaimedBusAccesses = false
         public var tracesFirmwareCalls = false
         public init() {}
@@ -53,6 +55,7 @@ public final class IndigoMachine {
     public let keyboardMouseSerialController = SerialCommunicationsController()
     public let serialPortsController = SerialCommunicationsController()
     public let realTimeClock = RealTimeClock()
+    public let entryGraphics = LightEntryGraphics()
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []
 
@@ -85,6 +88,9 @@ public final class IndigoMachine {
         physicalAddressSpace.attachDevice(keyboardMouseSerialController, physicalStart: IndigoMachine.keyboardMouseSerialAddress, length: 0x10, name: "SCC0")
         physicalAddressSpace.attachDevice(serialPortsController, physicalStart: IndigoMachine.serialPortsAddress, length: 0x10, name: "SCC1")
         physicalAddressSpace.attachDevice(realTimeClock, physicalStart: IndigoMachine.realTimeClockAddress, length: 0x200, name: "DP8573A")
+        if configuration.hasEntryGraphics {
+            physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.physicalAddress, length: 0x8000, name: "LG1")
+        }
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
