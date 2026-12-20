@@ -396,8 +396,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
 
     func copyBlock(sourceOffsetX: Int, sourceOffsetY: Int) {
-        let rowRange = yStart <= yEnd ? Array(yStart...yEnd) : Array((yEnd...yStart).reversed())
-        let columns = sourceOffsetX >= 0 ? Array(xStart...max(xStart, xEnd)) : Array((xStart...max(xStart, xEnd)).reversed())
+        let lastRow = (commandRegister & 0x8) != 0 ? yEnd : yStart
+        let rowRange = yStart <= lastRow ? Array(yStart...lastRow) : Array((lastRow...yStart).reversed())
+        let columns = xStart <= xEnd ? Array(xStart...xEnd) : Array((xEnd...xStart).reversed())
         for y in rowRange {
             for x in columns { plot(x, y, pixel(x + sourceOffsetX, y + sourceOffsetY)) }
         }
