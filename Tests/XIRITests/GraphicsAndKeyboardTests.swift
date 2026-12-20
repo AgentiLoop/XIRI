@@ -174,6 +174,21 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         }
     }
 
+    func testXStateColorAliasesDriveSolidSpanAndOpaqueGlyph() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x08, 0x00ff_043f)
+        XCTAssertEqual(read(graphics, 0x38), 0x3f)
+        write(graphics, 0x0c, 197); write(graphics, 0x84, 831)
+        write(graphics, 0x1c, 69)
+        write(graphics, 0x800, 0x3000_0121)
+        XCTAssertEqual(Array(graphics.frameBuffer[69 * 1024 + 197...69 * 1024 + 831]), [UInt8](repeating: 0x3f, count: 635))
+        write(graphics, 0x0c, 0); write(graphics, 0x84, 1)
+        write(graphics, 0x1c, 0); write(graphics, 0x88, 0)
+        write(graphics, 0x00, 0x3080_0521)
+        write(graphics, 0x860, 0x8000_0000)
+        XCTAssertEqual(Array(graphics.frameBuffer[0..<2]), [0x3f, 4])
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)
