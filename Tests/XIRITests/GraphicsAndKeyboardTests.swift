@@ -41,6 +41,62 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(Array(graphics.frameBuffer[1024..<1032]), [UInt8](repeating: 4, count: 8))
         XCTAssertEqual(graphics.frameBuffer[8], 0, "stops at x end")
     }
+    func testFixedPointCoordinateAliasesShareState() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x10, (20 << 11) | 0x345)
+        write(graphics, 0x20, (10 << 11) | 0x678)
+        XCTAssertEqual(read(graphics, 0x0c), 20)
+        XCTAssertEqual(read(graphics, 0x1c), 10)
+        XCTAssertEqual(read(graphics, 0x14), ((20 << 11) | 0x345) << 4)
+        XCTAssertEqual(read(graphics, 0x24), ((10 << 11) | 0x678) << 4)
+        XCTAssertEqual(graphics.patternColumnX, 20)
+        XCTAssertEqual(graphics.patternRowY, 10)
+
+        write(graphics, 0x14, 0xffff_ffff)
+        write(graphics, 0x24, 0xffff_ffff)
+        XCTAssertEqual(read(graphics, 0x14), 0x07ff_ffff)
+        XCTAssertEqual(read(graphics, 0x24), 0x07ff_ffff)
+        XCTAssertEqual(read(graphics, 0x10), 0x007f_ffff)
+        XCTAssertEqual(read(graphics, 0x20), 0x007f_ffff)
+        XCTAssertEqual(read(graphics, 0x0c), 0xfff)
+        XCTAssertEqual(read(graphics, 0x1c), 0xfff)
+
+        write(graphics, 0x0c, 3)
+        write(graphics, 0x1c, 4)
+        XCTAssertEqual(read(graphics, 0x10), 3 << 11)
+        XCTAssertEqual(read(graphics, 0x20), 4 << 11)
+        XCTAssertEqual(read(graphics, 0x14), 3 << 15)
+        XCTAssertEqual(read(graphics, 0x24), 4 << 15)
+    }
+
+    func testFixedPointEndpointsAndColorDriveBlockFill() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x10, 20 << 11)
+        write(graphics, 0x20, 10 << 11)
+        write(graphics, 0x18, (23 << 11) | 0x7ff)
+        write(graphics, 0x28, (11 << 11) | 0x7ff)
+        write(graphics, 0x3c, (9 << 11) | 0x456)
+        XCTAssertEqual(read(graphics, 0x84), 23)
+        XCTAssertEqual(read(graphics, 0x88), 11)
+        XCTAssertEqual(read(graphics, 0x18), 23 << 11)
+        XCTAssertEqual(read(graphics, 0x28), 11 << 11)
+        XCTAssertEqual(read(graphics, 0x38), 9)
+        XCTAssertEqual(read(graphics, 0x3c), (9 << 11) | 0x456)
+        XCTAssertEqual(graphics.frameBufferGeneration, 0)
+        write(graphics, 0x800, 0x3000_0329)
+        XCTAssertEqual(graphics.frameBuffer[10 * 1024 + 20], 9)
+        XCTAssertEqual(graphics.frameBuffer[11 * 1024 + 23], 9)
+        XCTAssertEqual(graphics.frameBuffer[12 * 1024 + 20], 0)
+        XCTAssertEqual(graphics.frameBuffer[10 * 1024 + 24], 0)
+        write(graphics, 0x84, 7)
+        write(graphics, 0x88, 8)
+        write(graphics, 0x38, 5)
+        XCTAssertEqual(read(graphics, 0x18), 7 << 11)
+        XCTAssertEqual(read(graphics, 0x28), 8 << 11)
+        XCTAssertEqual(read(graphics, 0x3c), 5 << 11)
+    }
+
+
 
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()

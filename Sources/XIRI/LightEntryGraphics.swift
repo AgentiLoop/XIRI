@@ -57,8 +57,23 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     let frameBufferLock = NSLock()
 
     var commandRegister: UInt32 = 0
-    var xStart: Int = 0, yStart: Int = 0, xEnd: Int = 0, yEnd: Int = 0
-    var foregroundColorIndex: UInt8 = 0
+    // Integer and fixed-point aliases share storage; widths checked against
+    // BSD-3-Clause MAME src/mame/sgi/light.h.
+    var xStartFixedPoint: UInt32 = 0, yStartFixedPoint: UInt32 = 0
+    var foregroundFixedPoint: UInt32 = 0
+    var xStart: Int {
+        get { Int(xStartFixedPoint >> 15) }
+        set { xStartFixedPoint = UInt32(newValue & 0xfff) << 15 }
+    }
+    var yStart: Int {
+        get { Int(yStartFixedPoint >> 15) }
+        set { yStartFixedPoint = UInt32(newValue & 0xfff) << 15 }
+    }
+    var xEnd: Int = 0, yEnd: Int = 0
+    var foregroundColorIndex: UInt8 {
+        get { UInt8(truncatingIfNeeded: foregroundFixedPoint >> 11) }
+        set { foregroundFixedPoint = UInt32(newValue) << 11 }
+    }
     var backgroundColorIndex: UInt8 = 0
     var patternRowY: Int = 0
     /// Next column of the current pattern row. A row wider than one pattern
@@ -134,11 +149,14 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             // Fixed-point copies of the integer start registers: 12 integer
             // bits above 15 fraction bits (the PROM's REX probe writes
             // 0x12345678 to x start and expects 0x033c0000 here).
-            case 0x14: return UInt64(UInt32(xStart & 0xfff) << 15)
-            case 0x24: return UInt64(UInt32(yStart & 0xfff) << 15)
+            case 0x10: return UInt64(xStartFixedPoint >> 4)
+            case 0x14: return UInt64(xStartFixedPoint)
+            case 0x20: return UInt64(yStartFixedPoint >> 4)
+            case 0x24: return UInt64(yStartFixedPoint)
             case 0x18: return UInt64(UInt32(xEnd & 0xfff) << 11)
             case 0x28: return UInt64(UInt32(yEnd & 0xfff) << 11)
-            case 0x3c: return UInt64(UInt32(foregroundColorIndex) << 11)
+            case 0x38: return UInt64(foregroundFixedPoint >> 11)
+            case 0x3c: return UInt64(foregroundFixedPoint)
             case 0x04: return UInt64(drawingRegisterValues[1] & 0x3ff)
             default: return UInt64(drawingRegisterValues[Int(register >> 2)])
             }
@@ -173,8 +191,15 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         switch register {
         case 0x00: commandRegister = word
         case 0x0c: xStart = signedValue & 0xfff; patternColumnX = xStart
+        case 0x10: xStartFixedPoint = (word & 0x007f_ffff) << 4; patternColumnX = xStart
+        case 0x14: xStartFixedPoint = word & 0x07ff_ffff
+        case 0x18: xEnd = Int((word >> 11) & 0xfff)
         case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart; patternColumnX = xStart
+        case 0x20: yStartFixedPoint = (word & 0x007f_ffff) << 4; patternRowY = yStart
+        case 0x24: yStartFixedPoint = word & 0x07ff_ffff
+        case 0x28: yEnd = Int((word >> 11) & 0xfff)
         case 0x38: foregroundColorIndex = UInt8(truncatingIfNeeded: word)
+        case 0x3c: foregroundFixedPoint = word & 0x000f_ffff
         case 0x5c: backgroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x84: xEnd = signedValue & 0xfff
         case 0x88: yEnd = signedValue & 0xfff
