@@ -322,6 +322,71 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
             XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), value)
         }
     }
+    func testOverlayPaletteTransfersWrapAndDoNotChangeFramebufferPalette() {
+        let graphics = LightEntryGraphics()
+        let palette = graphics.palette
+        func dac(_ function: UInt32, _ value: UInt64) {
+            select(graphics, function)
+            _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: value)
+        }
+        dac(4, 0xff)
+        for component: UInt64 in [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc] { dac(5, component) }
+        XCTAssertEqual(graphics.overlayPalette[15], 0x123456)
+        XCTAssertEqual(graphics.overlayPalette[0], 0x789abc)
+        XCTAssertEqual(graphics.palette, palette)
+        dac(7, 0x2f); select(graphics, 5)
+        for component: UInt64 in [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc] {
+            XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), component)
+        }
+    }
+
+    func testCursorPlanesMoveWithoutChangingFramebufferAndHonorEnableAndMask() {
+        let graphics = LightEntryGraphics()
+        func port(_ register: UInt32, _ function: UInt32, _ value: UInt64) {
+            select(graphics, function)
+            _ = graphics.writeRegister(offset: goWindow + register, byteCount: 4, value: value)
+        }
+        func vc(_ address: Int, _ element: UInt32, _ bytes: [UInt8]) {
+            port(0x60, 5, UInt64(address >> 8)); port(0x60, 4, UInt64(address & 255))
+            for byte in bytes { port(0x60, element, UInt64(byte)) }
+        }
+        port(0x58, 0, 0x82); port(0x58, 6, 15)
+        port(0x58, 4, 1)
+        for byte: UInt64 in [255, 0, 0, 0, 255, 0, 255, 255, 255] { port(0x58, 5, byte) }
+        vc(0x20, 0, [0x10, 0, 0, 150, 0, 59, 0])
+        vc(0x9000, 2, [0xa0]) // SRAM aliases at 32 KB.
+        vc(0x1080, 2, [0x60])
+        port(0x60, 6, 0x30)
+        let original = graphics.frameBuffer
+        let pixels = graphics.renderTrueColorPixels()
+        let start = 20 * 1024 + 10
+        XCTAssertEqual(Array(pixels[start..<start + 4]), [0xffff0000, 0xff00ff00, 0xffffffff, 0xff000000])
+        let generation = graphics.frameBufferGeneration
+        vc(0x23, 0, [151])
+        XCTAssertGreaterThan(graphics.frameBufferGeneration, generation)
+        let moved = graphics.renderTrueColorPixels()
+        XCTAssertEqual(moved[start], 0xff000000)
+        XCTAssertEqual(moved[start + 1], 0xffff0000)
+        XCTAssertEqual(graphics.frameBuffer, original)
+        port(0x58, 0, 0x82); port(0x58, 6, 2)
+        let masked = graphics.renderTrueColorPixels()
+        XCTAssertEqual(masked[start + 1], 0xff000000)
+        XCTAssertEqual(masked[start + 3], 0xff00ff00)
+        for control: UInt64 in [0, 0x10, 0x20] {
+            port(0x60, 6, control)
+            XCTAssertEqual(graphics.renderTrueColorPixels()[start + 2], 0xff000000)
+        }
+        vc(0x1000, 2, [])
+        select(graphics, 2)
+        XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x60, byteCount: 4), 0xa0)
+        port(0x60, 6, 0x30)
+        vc(0x22, 0, [0, 139, 0, 39]) // clip one column off the left edge
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff00ff00)
+        vc(0x22, 0, [7, 255, 15, 255]) // fully off screen
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff000000)
+    }
+
+
 
     func testVideoControllerRegisterReadBackIsMaskedAndLatched() {
         let graphics = LightEntryGraphics()
