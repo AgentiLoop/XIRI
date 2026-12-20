@@ -113,9 +113,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     public func renderTrueColorPixels() -> [UInt32] {
         frameBufferLock.lock(); defer { frameBufferLock.unlock() }
         var pixels = frameBuffer.map { 0xff00_0000 | palette[Int($0)] }
-        // VC2 specification 3.4.2 and 6: the 32x32 two-plane table is unchanged from VC1.
+        // The captured IRIX VC1 mode selects a four-colour group in the 10-bit palette.
         let registers = videoControllerElements[0]
-        guard videoControllerSystemControl & 0x30 == 0x30, registers[0x26] == 0 else { return pixels }
+        guard videoControllerSystemControl & 0x30 == 0x30 else { return pixels }
+        let cursorPaletteBase = Int(registers[0x26]) << 2
         let base = (Int(registers[0x20]) << 8 | Int(registers[0x21])) & 0x7fff
         let left = (Int(registers[0x22]) << 8 | Int(registers[0x23])) - 140
         let top = (Int(registers[0x24]) << 8 | Int(registers[0x25])) - 39
@@ -128,7 +129,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let high = (ram[(address + 128) & 0x7fff] >> shift) & 1
                 let index = Int((low | high << 1) & colorMapControlRegisters[0x82])
                 if index != 0 {
-                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | overlayPalette[index]
+                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | palette[cursorPaletteBase + index]
                 }
             }
         }
