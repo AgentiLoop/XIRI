@@ -72,6 +72,53 @@ final class SCSIControllerTests: XCTestCase {
         XCTAssertEqual(controller.readDMARegister(offset: 0x94) & 0x80, 0, "DMA finished")
     }
 
+ChainedDMAWritesAndReadsWithoutChangingAdjacentSectors() throws {
+        let (controller, space) = try makeController()
+        let expected = (0..<1536).map { UInt8(truncatingIfNeeded: ($0 * 37) ^ ($0 >> 8)) }
+        let segments: [(UInt32, Int)] = [(0x0800_2ff3, 13), (0x0800_4000, 1000), (0x0800_6007, 523)]
+        var position = 0
+        for (index, segment) in segments.enumerated() {
+            let descriptor = UInt32(0x0800_1000 + index * 12)
+            try space.writeWord(descriptor, UInt32(segment.1))
+            try space.writeWord(descriptor + 4, segment.0 | (index == segments.count - 1 ? 0x8000_0000 : 0))
+            try space.writeWord(descriptor + 8, index == segments.count - 1 ? 0 : descriptor + 12)
+            space.copyIntoPhysicalMemory(Array(expected[position..<position + segment.1]), physicalAddress: segment.0)
+            position += segment.1
+        }
+        for operation: UInt8 in [0x2a, 0x28] {
+            if operation == 0x28 {
+                for segment in segments {
+                    space.copyIntoPhysicalMemory([UInt8](repeating: 0xcc, count: segment.1), physicalAddress: segment.0)
+                }
+            }
+            controller.writeDMARegister(offset: 0x90, value: 0x0800_1000)
+            controller.writeDMARegister(offset: 0x94, value: operation == 0x28 ? 0x90 : 0x80)
+            let command: [UInt8] = [operation, 0, 0, 0, 0, 4, 0, 0, 3, 0]
+            for (index, byte) in command.enumerated() { writeRegister(controller, UInt8(0x03 + index), byte) }
+            writeRegister(controller, 0x01, 0x20)
+            writeRegister(controller, 0x0f, 0)
+            writeRegister(controller, 0x10, 0)
+            writeRegister(controller, 0x12, 0)
+            writeRegister(controller, 0x13, 6)
+            writeRegister(controller, 0x14, 0)
+            writeRegister(controller, 0x15, 1)
+            writeRegister(controller, 0x18, 0x08)
+            XCTAssertEqual(readRegister(controller, 0x17), 0x16)
+            XCTAssertEqual(readRegister(controller, 0x0f), 0)
+            XCTAssertEqual(controller.transferCount, 0)
+            XCTAssertEqual(controller.readDMARegister(offset: 0x94) & 0x80, 0)
+        }
+        let actual = segments.flatMap { space.copyFromPhysicalMemory(physicalAddress: $0.0, byteCount: $0.1) }
+        XCTAssertEqual(actual, expected)
+        let disk = try Data(contentsOf: URL(fileURLWithPath: temporaryImagePath))
+        XCTAssertEqual(Array(disk[2048..<3584]), expected)
+        XCTAssertEqual(Array(disk[1536..<2048]), [UInt8](repeating: 0, count: 512))
+        XCTAssertEqual(Array(disk[3584..<4096]), [UInt8](repeating: 0, count: 512))
+        XCTAssertEqual(Array(disk[512..<522]), Array("SECTOR-ONE".utf8))
+    }
+
+    func test
+
     func testPhaseByPhaseInquiryWithProgrammedIO() throws {
         let (controller, _) = try makeController()
         writeRegister(controller, 0x15, 1)
