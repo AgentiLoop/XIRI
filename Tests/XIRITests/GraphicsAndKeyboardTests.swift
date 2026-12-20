@@ -53,3 +53,31 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(queued, [0x6e, 0x00, 0x05, 0x0a, 0x8a, 0x85])
     }
 }
+
+final class EntryGraphicsConfigurationTests: XCTestCase {
+    let setWindow: UInt32 = LightEntryGraphics.registerWindowOffsetInSlot + 0x4790
+    let goWindow: UInt32 = LightEntryGraphics.registerWindowOffsetInSlot + 0x4f90
+
+    func select(_ graphics: LightEntryGraphics, _ function: UInt32) {
+        _ = graphics.writeRegister(offset: setWindow + 0x5c, byteCount: 4, value: UInt64(function))
+    }
+
+    func testColorMapWritesPaletteThroughGoWindow() {
+        let graphics = LightEntryGraphics()
+        select(graphics, 0); _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: 9)
+        select(graphics, 1)
+        for component: UInt64 in [0x12, 0x34, 0x56] { _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: component) }
+        XCTAssertEqual(graphics.palette[9], 0x123456)
+    }
+
+    func testVideoControllerRegisterReadBackIsMaskedAndLatched() {
+        let graphics = LightEntryGraphics()
+        select(graphics, 5); _ = graphics.writeRegister(offset: goWindow + 0x60, byteCount: 4, value: 0)
+        select(graphics, 4); _ = graphics.writeRegister(offset: goWindow + 0x60, byteCount: 4, value: 0x22)
+        select(graphics, 0); _ = graphics.writeRegister(offset: goWindow + 0x60, byteCount: 4, value: 0xff)
+        select(graphics, 4); _ = graphics.writeRegister(offset: goWindow + 0x60, byteCount: 4, value: 0x22)
+        select(graphics, 0)
+        _ = graphics.readRegister(offset: goWindow + 0x60, byteCount: 4)          // fetch into latch
+        XCTAssertEqual(graphics.readRegister(offset: setWindow + 0x60, byteCount: 4), 0x07, "11-bit register high byte")
+    }
+}

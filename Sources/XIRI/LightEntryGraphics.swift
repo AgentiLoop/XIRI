@@ -9,8 +9,26 @@
 //     0x38 colour (red/index)  0x5c background colour  0x60 z pattern
 //     0x84 x end  0x88 y end
 //   page 1 (configuration) at +0x4790 (set) and +0x4f90 (set and go)
-//     0x54 clock/revision  0x5c function select  0x60 VC1 address/data
-//     0x68 configuration mode (bit 0 busy)  0x6c xy offset (reads 0x08000800)
+//     0x54 clock/revision  0x58 colour map (DAC) port  0x5c function select
+//     0x60 VC1 address/data  0x68 configuration mode (bit 0 busy)
+//     0x6c xy offset (the PROM programs 0x08000800)
+// Each configuration register is a latch. A write to the set window only
+// loads the latch; a write to the go window also transfers it to the device
+// chosen by the function select, and a read of the go window fetches from
+// that device into the latch, which the set window then returns.
+//
+// Behaviour checked by the IP20 boot PROM's REX/VC1 power-on test (read back
+// from the PROM's own test table, not from any other emulator):
+//   - register masks: function select 3 bits, DAC/clock/VC1 ports 8 bits,
+//     xy offset 0x0fff0fff, aux 0x3ff, x/y start, x/y end 12 bits, colour 8 bits;
+//   - fixed-point mirrors: x start -> 0x14 and y start -> 0x24 (<< 15),
+//     x end -> 0x18 and y end -> 0x28 (<< 11), colour -> 0x3c (<< 11);
+//   - VC1: function 5/4 load the address high/low byte, function 0..3 and 7
+//     move data bytes at that address (auto-increment), function 6 is the
+//     system control register. VC1 register widths: 0x22 and 0x28 11 bits,
+//     0x24 12 bits, 0x26/0x27/0x44/0x60-0x62 8 bits, 0x45 3 bits.
+//   - DAC: function 0 sets the write address, 1 moves palette R,G,B bytes,
+//     2 is the pixel mask, 3 sets the read address.
 // Command bits: draw 0x1, block 0x8, 32-bit length 0x10, quad mode 0x20,
 // continue 0x80, stop on x 0x100, stop on y 0x200, z pattern enable 0x400,
 // logic source (copy) 0x80000, z opaque 0x800000.
@@ -44,12 +62,25 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     var backgroundColorIndex: UInt8 = 0
     var patternRowY: Int = 0
     var functionSelect: UInt32 = 0
+    /// Last value written to every drawing and configuration register; reads
+    /// of registers without modelled behaviour return it.
+    var drawingRegisterValues = [UInt32](repeating: 0, count: 0x800 / 4)
+    var configurationRegisterValues = [UInt32](repeating: 0, count: 0x80 / 4)
     var videoControllerSystemControl: UInt8 = 0x04
+    var videoControllerAddress: Int = 0
+    /// VC1 elements 0-3 and 7, byte addressed (0 = registers, 2 = timing SRAM).
+    var videoControllerElements = [[UInt8]](repeating: [UInt8](repeating: 0, count: 0x10000), count: 8)
+    var colorMapWriteAddress = 0, colorMapReadAddress = 0
+    var colorMapWriteComponent = 0, colorMapReadComponent = 0
+    var colorMapPendingComponents = [UInt8](repeating: 0, count: 3)
+    var colorMapPixelMask: UInt8 = 0xff
+    var colorMapControlRegisters = [UInt8](repeating: 0, count: 256)
     static let revisionLG1: UInt32 = 1
 
     public init() {
         // The classic SGI colour map's first eight entries, then a grey ramp.
         let basicColors: [UInt32] = [0x000000, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff]
+        configurationRegisterValues[0x6c >> 2] = 0x0800_0800
         for index in 0..<256 {
             if index < 8 { palette[index] = basicColors[index] }
             else { let level = UInt32(index); palette[index] = level << 16 | level << 8 | level }
@@ -64,19 +95,24 @@ public final class LightEntryGraphics: MemoryMappedDevice {
 
     // MARK: Registers
 
+    public var tracesRegisterAccess = ProcessInfo.processInfo.environment["XIRI_TRACE_LG1"] != nil
     public func readRegister(offset slotOffset: UInt32, byteCount: Int) -> UInt64? {
+        let result = readRegisterUntraced(offset: slotOffset, byteCount: byteCount)
+        if tracesRegisterAccess { FileHandle.standardError.write("lg1 R 0x\(String(slotOffset, radix: 16)) -> 0x\(String(result ?? 0, radix: 16))\n".data(using: .utf8)!) }
+        return result
+    }
+
+    func readRegisterUntraced(offset slotOffset: UInt32, byteCount: Int) -> UInt64? {
         let offset = slotOffset &- LightEntryGraphics.registerWindowOffsetInSlot
         guard offset < 0x8000 else { return 0 }
         let pageOneSet: UInt32 = 0x4790, pageOneGo: UInt32 = 0x4f90
         if offset >= pageOneSet && offset < pageOneSet + 0x80 || offset >= pageOneGo && offset < pageOneGo + 0x80 {
-            let register = offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet
-            switch register & ~3 {
-            case 0x54: return UInt64(LightEntryGraphics.revisionLG1)
-            case 0x5c: return UInt64(functionSelect)
-            case 0x60: return UInt64(videoControllerSystemControl)
-            case 0x68: return 0 // never busy: operations complete immediately
-            case 0x6c: return 0x0800_0800
-            default: return 0
+            let register = (offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet) & ~3
+            let latchIndex = Int((register & 0x7f) >> 2)
+            if offset >= pageOneGo { configurationRegisterValues[latchIndex] = fetchFromConfigurationDevice(register: register) }
+            switch register {
+            case 0x68: return UInt64(configurationRegisterValues[latchIndex] & ~1) // never busy
+            default: return UInt64(configurationRegisterValues[latchIndex])
             }
         }
         if offset < 0x1000 {
@@ -89,42 +125,139 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 0x1c: return UInt64(yStart)
             case 0x84: return UInt64(xEnd)
             case 0x88: return UInt64(yEnd)
-            default: return 0
+            // Fixed-point copies of the integer start registers: 12 integer
+            // bits above 15 fraction bits (the PROM's REX probe writes
+            // 0x12345678 to x start and expects 0x033c0000 here).
+            case 0x14: return UInt64(UInt32(xStart & 0xfff) << 15)
+            case 0x24: return UInt64(UInt32(yStart & 0xfff) << 15)
+            case 0x18: return UInt64(UInt32(xEnd & 0xfff) << 11)
+            case 0x28: return UInt64(UInt32(yEnd & 0xfff) << 11)
+            case 0x3c: return UInt64(UInt32(foregroundColorIndex) << 11)
+            case 0x04: return UInt64(drawingRegisterValues[1] & 0x3ff)
+            default: return UInt64(drawingRegisterValues[Int(register >> 2)])
             }
         }
         return 0
     }
 
     public func writeRegister(offset slotOffset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if tracesRegisterAccess { FileHandle.standardError.write("lg1 W 0x\(String(slotOffset, radix: 16)) = 0x\(String(value, radix: 16))\n".data(using: .utf8)!) }
         let offset = slotOffset &- LightEntryGraphics.registerWindowOffsetInSlot
         guard offset < 0x8000 else { return true }
         let word = UInt32(truncatingIfNeeded: value)
         let pageOneSet: UInt32 = 0x4790, pageOneGo: UInt32 = 0x4f90
         if offset >= pageOneSet && offset < pageOneSet + 0x80 || offset >= pageOneGo && offset < pageOneGo + 0x80 {
-            let register = offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet
-            switch register & ~3 {
-            case 0x5c: functionSelect = word
-            case 0x60: if functionSelect == 6 { videoControllerSystemControl = UInt8(truncatingIfNeeded: word) }
-            default: break
+            let register = (offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet) & ~3
+            let latchedValue: UInt32
+            switch register {
+            case 0x54, 0x58, 0x60: latchedValue = word & 0xff
+            case 0x5c: latchedValue = word & 0x7; functionSelect = latchedValue
+            case 0x6c: latchedValue = word & 0x0fff_0fff
+            default: latchedValue = word
             }
+            configurationRegisterValues[Int((register & 0x7f) >> 2)] = latchedValue
+            if offset >= pageOneGo { transferToConfigurationDevice(register: register, value: latchedValue) }
             return true
         }
         guard offset < 0x1000 else { return true }
         let isGo = offset >= 0x800
         let register = (offset & 0x7ff) & ~3
         let signedValue = Int(Int32(bitPattern: word))
+        drawingRegisterValues[Int(register >> 2)] = word
         switch register {
         case 0x00: commandRegister = word
-        case 0x0c: xStart = signedValue & 0xffff
-        case 0x1c: yStart = signedValue & 0xffff; patternRowY = yStart
+        case 0x0c: xStart = signedValue & 0xfff
+        case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart
         case 0x38: foregroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x5c: backgroundColorIndex = UInt8(truncatingIfNeeded: word)
-        case 0x84: xEnd = signedValue & 0xffff
-        case 0x88: yEnd = signedValue & 0xffff
+        case 0x84: xEnd = signedValue & 0xfff
+        case 0x88: yEnd = signedValue & 0xfff
         default: break
         }
         if isGo { executeCommand(triggeredByRegister: register, value: word) }
         return true
+    }
+
+    // MARK: Configuration devices (VC1, colour map, clock)
+
+    static func videoControllerRegisterMask(address: Int) -> UInt8 {
+        switch address {
+        case 0x22, 0x28: return 0x07       // 11-bit registers: high byte holds 3 bits
+        case 0x24: return 0x0f             // 12-bit register
+        case 0x45: return 0x07             // 3-bit register
+        default: return 0xff
+        }
+    }
+
+    func transferToConfigurationDevice(register: UInt32, value: UInt32) {
+        let byteValue = UInt8(truncatingIfNeeded: value)
+        switch register {
+        case 0x60:
+            switch functionSelect {
+            case 5: videoControllerAddress = (videoControllerAddress & 0x00ff) | Int(byteValue) << 8
+            case 4: videoControllerAddress = (videoControllerAddress & 0xff00) | Int(byteValue)
+            case 6: videoControllerSystemControl = byteValue
+            default:
+                let element = Int(functionSelect)
+                let mask = element == 0 ? LightEntryGraphics.videoControllerRegisterMask(address: videoControllerAddress) : 0xff
+                videoControllerElements[element][videoControllerAddress] = byteValue & mask
+                videoControllerAddress = (videoControllerAddress + 1) & 0xffff
+            }
+        case 0x58:
+            switch functionSelect {
+            case 0: colorMapWriteAddress = Int(byteValue); colorMapWriteComponent = 0
+            case 3: colorMapReadAddress = Int(byteValue); colorMapReadComponent = 0
+            case 1:
+                colorMapPendingComponents[colorMapWriteComponent] = byteValue
+                colorMapWriteComponent += 1
+                if colorMapWriteComponent == 3 {
+                    frameBufferLock.lock()
+                    palette[colorMapWriteAddress] = UInt32(colorMapPendingComponents[0]) << 16
+                        | UInt32(colorMapPendingComponents[1]) << 8 | UInt32(colorMapPendingComponents[2])
+                    frameBufferLock.unlock()
+                    frameBufferGeneration &+= 1
+                    colorMapWriteComponent = 0
+                    colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
+                }
+            case 2: colorMapPixelMask = byteValue
+            default: colorMapControlRegisters[colorMapWriteAddress] = byteValue
+            }
+        default:
+            break // 0x54 programs the pixel clock synthesizer; nothing to model
+        }
+    }
+
+    func fetchFromConfigurationDevice(register: UInt32) -> UInt32 {
+        let latchIndex = Int((register & 0x7f) >> 2)
+        switch register {
+        case 0x54:
+            return functionSelect == 4 ? LightEntryGraphics.revisionLG1 : configurationRegisterValues[latchIndex]
+        case 0x60:
+            switch functionSelect {
+            case 5: return UInt32(videoControllerAddress >> 8)
+            case 4: return UInt32(videoControllerAddress & 0xff)
+            case 6: return UInt32(videoControllerSystemControl)
+            default:
+                let byteValue = videoControllerElements[Int(functionSelect)][videoControllerAddress]
+                videoControllerAddress = (videoControllerAddress + 1) & 0xffff
+                return UInt32(byteValue)
+            }
+        case 0x58:
+            switch functionSelect {
+            case 1:
+                let entry = palette[colorMapReadAddress]
+                let component = UInt32((entry >> UInt32(16 - 8 * colorMapReadComponent)) & 0xff)
+                colorMapReadComponent += 1
+                if colorMapReadComponent == 3 { colorMapReadComponent = 0; colorMapReadAddress = (colorMapReadAddress + 1) & 0xff }
+                return component
+            case 2: return UInt32(colorMapPixelMask)
+            case 0: return UInt32(colorMapWriteAddress)
+            case 3: return UInt32(colorMapReadAddress)
+            default: return UInt32(colorMapControlRegisters[colorMapWriteAddress])
+            }
+        default:
+            return configurationRegisterValues[latchIndex]
+        }
     }
 
     // MARK: Drawing
