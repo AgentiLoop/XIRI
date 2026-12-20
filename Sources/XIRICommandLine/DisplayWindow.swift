@@ -22,6 +22,26 @@ final class IndigoScreenView: NSView {
     private var mouseTrackingArea: NSTrackingArea?
     private var mouseButtons: UInt = 0
     private var mouseRemainder = NSPoint.zero
+    private(set) var isMouseCaptured = false
+
+    private func captureMouse() {
+        guard !isMouseCaptured, window?.isKeyWindow == true,
+              CGAssociateMouseAndMouseCursorPosition(0) == .success else { return }
+        isMouseCaptured = true
+        mouseRemainder = .zero
+        NSCursor.hide()
+        window?.title = "XIRI — SGI Indigo (IP20) — Escape releases mouse"
+    }
+
+    @objc func releaseMouseCapture() {
+        releaseMouseButtons()
+        mouseRemainder = .zero
+        guard isMouseCaptured else { return }
+        CGAssociateMouseAndMouseCursorPosition(1)
+        NSCursor.unhide()
+        isMouseCaptured = false
+        window?.title = "XIRI — SGI Indigo (IP20) — Click to capture mouse"
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -33,7 +53,7 @@ final class IndigoScreenView: NSView {
     }
 
     private func sendMouseMotion(_ event: NSEvent) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard isMouseCaptured, bounds.width > 0, bounds.height > 0 else { return }
         mouseRemainder.x += event.deltaX * CGFloat(LightEntryGraphics.screenWidth) / bounds.width
         mouseRemainder.y -= event.deltaY * CGFloat(LightEntryGraphics.screenHeight) / bounds.height
         let dx = Int(mouseRemainder.x), dy = Int(mouseRemainder.y)
@@ -49,9 +69,14 @@ final class IndigoScreenView: NSView {
     }
 
     private func sendMouseButton(_ event: NSEvent, pressed: Bool) {
-        guard event.buttonNumber < 3 else { return }
+        guard event.buttonNumber >= 0, event.buttonNumber < 3 else { return }
         window?.makeFirstResponder(self)
+        guard isMouseCaptured else {
+            if pressed { captureMouse() }
+            return
+        }
         let mask = UInt(1) << event.buttonNumber
+        guard pressed || mouseButtons & mask != 0 else { return }
         if pressed { mouseButtons |= mask } else { mouseButtons &= ~mask }
         sendMousePacket()
     }
@@ -82,6 +107,10 @@ final class IndigoScreenView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, isMouseCaptured {
+            releaseMouseCapture()
+            return
+        }
         let keyboard = machine.keyboard
         switch event.keyCode {
         case 126: keyboard.typeSpecialKey(.up); return
@@ -109,24 +138,26 @@ final class DisplayWindowController: NSObject, NSWindowDelegate {
         window = NSWindow(contentRect: screenView.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "XIRI — SGI Indigo (IP20)"
+        window.title = "XIRI — SGI Indigo (IP20) — Click to capture mouse"
         window.contentView = screenView
         window.contentAspectRatio = screenView.frame.size
         window.delegate = self
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(screenView)
+        NotificationCenter.default.addObserver(screenView, selector: #selector(IndigoScreenView.releaseMouseCapture),
+                                               name: NSApplication.willTerminateNotification, object: nil)
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             self?.screenView.refreshIfChanged()
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        screenView.releaseMouseButtons()
+        screenView.releaseMouseCapture()
     }
 
     func windowWillClose(_ notification: Notification) {
-        screenView.releaseMouseButtons()
+        screenView.releaseMouseCapture()
         screenView.machine.requestStop(reason: "display window closed")
     }
 }
