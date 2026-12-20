@@ -22,6 +22,7 @@ usage: xiri [options]
   --keyboard-at <n>=<text>  type <text> on the SGI keyboard after n million instructions (repeatable)
   --dump-memory <phys>:<bytes>:<file>  save physical memory when the run stops (hex address)
   --stop-on-exception <code>  stop at the first exception with this cause code taken outside the PROM (e.g. 2 = TLB load miss), printing the last instructions
+  --dump-state          print CPU, interrupt, and timer state when the run stops
   --screenshot <file.png>  save the Entry graphics screen when the run stops
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard)
@@ -36,6 +37,7 @@ var instructionLimit: UInt64 = .max
 var scriptedInput: String?
 var screenshotPath: String?
 var stopExceptionCode: UInt32?
+var dumpsState = false
 var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
@@ -74,6 +76,7 @@ while !commandLineArguments.isEmpty {
         guard let separator = rule.firstIndex(of: "=") else { FileHandle.standardError.write("xiri: --when expects trigger=text\n".data(using: .utf8)!); exit(2) }
         triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
         if scriptedInput == nil { scriptedInput = "" }
+    case "--dump-state": dumpsState = true
     case "--screenshot": screenshotPath = nextValue()
     case "--stop-on-exception": stopExceptionCode = UInt32(nextValue())
     case "--dump-memory":
@@ -196,6 +199,29 @@ func runEmulationAndReport() {
         if !stillRunning { break }
     }
     flushConsoleOutput()
+    if dumpsState {
+        let processor = machine.processor
+        let interrupts = machine.interruptController
+        var report = String(format: "CPU PC=%08x Status=%08x Cause=%08x EPC=%016llx Count=%08x Compare=%08x\n",
+                            processor.programCounter, processor.cp0Status, processor.cp0Cause,
+                            processor.cp0ExceptionProgramCounter, processor.cp0Count, processor.cp0Compare)
+        for index in 0..<32 {
+            report += String(format: "  r%02d=%016llx\n", index, processor.readGeneralRegister(index))
+        }
+        report += String(format: "INT2 local0=%02x mask0=%02x local1=%02x mask1=%02x timer0=%d timer1=%d\n",
+                         interrupts.localZeroStatus, interrupts.localZeroMask, interrupts.localOneStatus,
+                         interrupts.localOneMask, interrupts.timerZeroInterruptPending ? 1 : 0,
+                         interrupts.timerOneInterruptPending ? 1 : 0)
+        for (index, counter) in interrupts.counters.enumerated() {
+            report += "  counter\(index): reload=\(counter.reloadValue) mode=\(counter.countingMode) counting=\(counter.isCounting)\n"
+        }
+        for (index, entry) in processor.translationEntries.enumerated() where entry.evenPageEntryLow & 2 != 0 || entry.oddPageEntryLow & 2 != 0 {
+            report += String(format: "  TLB%02d hi=%016llx lo0=%016llx lo1=%016llx mask=%08x global=%d\n",
+                             index, entry.virtualPageNumberPairAndAddressSpace, entry.evenPageEntryLow,
+                             entry.oddPageEntryLow, entry.pageMask, entry.isGlobal ? 1 : 0)
+        }
+        FileHandle.standardError.write(report.data(using: .utf8)!)
+    }
     for request in memoryDumpRequests {
         let bytes = machine.physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: request.address, byteCount: request.length)
         FileManager.default.createFile(atPath: request.path, contents: Data(bytes))
