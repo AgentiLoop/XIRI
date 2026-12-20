@@ -20,6 +20,8 @@ usage: xiri [options]
   --input <text>         type this text into the console (\\n for return) instead of the terminal
   --when <trigger>=<text>  type <text> once the console has printed <trigger> (repeatable, in order)
   --keyboard-at <n>=<text>  type <text> on the SGI keyboard after n million instructions (repeatable)
+  --dump-memory <phys>:<bytes>:<file>  save physical memory when the run stops (hex address)
+  --stop-on-exception <code>  stop at the first exception with this cause code taken outside the PROM (e.g. 2 = TLB load miss), printing the last instructions
   --screenshot <file.png>  save the Entry graphics screen when the run stops
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard)
@@ -33,6 +35,8 @@ var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
 var screenshotPath: String?
+var stopExceptionCode: UInt32?
+var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var triggeredInputs: [(trigger: String, text: String)] = []
@@ -71,6 +75,13 @@ while !commandLineArguments.isEmpty {
         triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
         if scriptedInput == nil { scriptedInput = "" }
     case "--screenshot": screenshotPath = nextValue()
+    case "--stop-on-exception": stopExceptionCode = UInt32(nextValue())
+    case "--dump-memory":
+        let fields = nextValue().split(separator: ":", maxSplits: 2).map(String.init)
+        guard fields.count == 3, let address = UInt32(fields[0].replacingOccurrences(of: "0x", with: ""), radix: 16), let length = Int(fields[1]) else {
+            FileHandle.standardError.write("xiri: --dump-memory expects <hex address>:<bytes>:<file>\n".data(using: .utf8)!); exit(2)
+        }
+        memoryDumpRequests.append((address, length, fields[2]))
     case "--keyboard-at":
         let rule = nextValue()
         guard let separator = rule.firstIndex(of: "="), let millions = UInt64(rule[..<separator]) else {
@@ -129,6 +140,25 @@ do {
     exit(1)
 }
 
+if let code = stopExceptionCode {
+    machine.processor.recordsInstructionHistory = true
+    machine.processor.exceptionObserver = { processor, exception in
+        let faultingProgramCounter = processor.recentInstructionHistory.last?.programCounter ?? processor.programCounter
+        guard exception.code.rawValue == code, faultingProgramCounter < 0xbfc0_0000 || faultingProgramCounter >= 0xc000_0000 else { return }
+        guard machine.stopReason == nil else { return }
+        var report = String(format: "exception %u at PC 0x%08x BadVAddr 0x%08x\n", code, faultingProgramCounter,
+                            exception.faultingVirtualAddress ?? 0)
+        for index in 0..<32 {
+            report += String(format: "  r%02d=%016llx\n", index, processor.readGeneralRegister(index))
+        }
+        for entry in processor.recentInstructionHistory.suffix(400) {
+            report += String(format: "  %08x sp=%08x\n", entry.programCounter, entry.stackPointer)
+        }
+        FileHandle.standardError.write(report.data(using: .utf8)!)
+        machine.requestStop(reason: "stop-on-exception")
+    }
+}
+
 // Terminal input: raw mode on an interactive terminal, scripted text otherwise.
 var savedTerminalAttributes = termios()
 let standardInputIsTerminal = isatty(STDIN_FILENO) != 0 && scriptedInput == nil
@@ -166,6 +196,10 @@ func runEmulationAndReport() {
         if !stillRunning { break }
     }
     flushConsoleOutput()
+    for request in memoryDumpRequests {
+        let bytes = machine.physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: request.address, byteCount: request.length)
+        FileManager.default.createFile(atPath: request.path, contents: Data(bytes))
+    }
     if let path = screenshotPath {
         if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: path) {
             FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)

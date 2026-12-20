@@ -117,8 +117,9 @@ extension MIPSProcessor {
         case 0x2c: try executeStoreDoublewordLeft(word)
         case 0x2d: try executeStoreDoublewordRight(word)
         case 0x2e: try executeStoreWordRight(word)
-        case 0x2f: // CACHE: the caches are not modelled, so cache maintenance is a no-op.
+        case 0x2f: // CACHE: data is never cached, so only secondary tag probes have an effect.
             try requireCoprocessorZeroUsable()
+            executeCacheOperation(word)
         case 0x30: // LL
             let address = effectiveAddress(word)
             registers[registerTargetIndex(word)] = MIPSProcessor.signExtendWord(try loadWord(address))
@@ -155,6 +156,28 @@ extension MIPSProcessor {
             throw MIPSException(code: .coprocessorUnusable, coprocessorNumber: 2)
         default:
             throw MIPSException(code: .reservedInstruction)
+        }
+    }
+
+    // MARK: CACHE
+
+    /// Operation field bits 20:18, cache field bits 17:16 (3 = secondary).
+    /// Software sizes the secondary cache by storing a zero tag at index 0
+    /// and loading tags at increasing power-of-two offsets until the zero
+    /// comes back (the index has wrapped), so Index Load Tag and Index Store
+    /// Tag on the secondary cache are modelled. Everything else is a no-op.
+    func executeCacheOperation(_ word: UInt32) {
+        let cacheSelect = (word >> 16) & 3
+        let operation = (word >> 18) & 7
+        guard cacheSelect == 3 else { return }
+        let lineIndex = (effectiveAddress(word) % MIPSProcessor.secondaryCacheSizeInBytes) / MIPSProcessor.secondaryCacheLineSizeInBytes
+        switch operation {
+        case 1: // Index Load Tag
+            cp0TagLow = secondaryCacheStoredTags[lineIndex] ?? 0x0000_1c00 // valid, clean-exclusive
+        case 2: // Index Store Tag
+            secondaryCacheStoredTags[lineIndex] = cp0TagLow
+        default:
+            break
         }
     }
 

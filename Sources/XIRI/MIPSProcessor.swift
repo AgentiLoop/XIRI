@@ -84,6 +84,13 @@ public final class MIPSProcessor {
     public var cp0TagHigh: UInt32 = 0
     public var cp0ErrorExceptionProgramCounter: UInt64 = 0
 
+    /// Secondary cache geometry, used only to answer cache tag probes.
+    public static let secondaryCacheSizeInBytes: UInt32 = 1 << 20
+    public static let secondaryCacheLineSizeInBytes: UInt32 = 128
+    /// Tags explicitly written with Index Store Tag (cache line index -> TagLo).
+    /// Lines never written report a valid tag, as if filled by earlier accesses.
+    var secondaryCacheStoredTags: [UInt32: UInt32] = [:]
+
     public static let translationEntryCount = 48
     public var translationEntries = [TranslationLookasideEntry](repeating: TranslationLookasideEntry(), count: 48)
 
@@ -121,13 +128,15 @@ public final class MIPSProcessor {
         translationCacheWritableFlags = .allocate(capacity: MIPSProcessor.translationCacheSlotCount)
         translationCacheWritableFlags.initialize(repeating: false, count: MIPSProcessor.translationCacheSlotCount)
         // Config: K0 cacheable noncoherent, 16-byte lines, 8 KB I and D caches,
-        // big-endian, no secondary cache (R4000PC), system clock ratio 2.
+        // big-endian, system clock ratio 2.
         let kseg0Coherency: UInt32 = 3
         let dataCacheSizeCode: UInt32 = 1 << 6
         let instructionCacheSizeCode: UInt32 = 1 << 9
         let bigEndianFlag: UInt32 = 1 << 15
-        let noSecondaryCacheFlag: UInt32 = 1 << 17
-        cp0Configuration = kseg0Coherency | dataCacheSizeCode | instructionCacheSizeCode | bigEndianFlag | noSecondaryCacheFlag
+        // The Indigo's R4000SC has a 1 MB unified secondary cache with 128-byte
+        // lines (SB = 3, SC = 0). IRIX for IP20 relies on finding it.
+        let secondaryLineSize128: UInt32 = 3 << 22
+        cp0Configuration = kseg0Coherency | dataCacheSizeCode | instructionCacheSizeCode | bigEndianFlag | secondaryLineSize128
     }
 
     deinit {
@@ -204,6 +213,7 @@ public final class MIPSProcessor {
             if cp0Count == cp0Compare { cp0Cause |= 0x8000 }
         }
         currentInstructionAddress = programCounter
+        if recordsInstructionHistory { recordInstructionHistory() }
         currentInstructionIsInDelaySlot = nextInstructionIsInDelaySlot
         if (cp0Status & 0x7) == 1 && (cp0Status & cp0Cause & 0xff00) != 0 {
             enterException(MIPSException(code: .interrupt))
@@ -221,9 +231,32 @@ public final class MIPSProcessor {
         generalRegisters[0] = 0
     }
 
+    // MARK: Debug history
+
+    /// When set, the last `instructionHistoryCapacity` program counters (and
+    /// the stack pointer at each) are kept for post-mortem dumps.
+    public var recordsInstructionHistory = false
+    public static let instructionHistoryCapacity = 4096
+    var instructionHistory = [(programCounter: UInt32, stackPointer: UInt32)](repeating: (0, 0), count: MIPSProcessor.instructionHistoryCapacity)
+    var instructionHistoryNext = 0
+
+    func recordInstructionHistory() {
+        instructionHistory[instructionHistoryNext] = (currentInstructionAddress, UInt32(truncatingIfNeeded: generalRegisters[29]))
+        instructionHistoryNext = (instructionHistoryNext + 1) % MIPSProcessor.instructionHistoryCapacity
+    }
+
+    /// Oldest first.
+    public var recentInstructionHistory: [(programCounter: UInt32, stackPointer: UInt32)] {
+        Array(instructionHistory[instructionHistoryNext...] + instructionHistory[..<instructionHistoryNext])
+    }
+
+    /// Called on every exception when set (debugging).
+    public var exceptionObserver: ((MIPSProcessor, MIPSException) -> Void)?
+
     // MARK: Exceptions
 
     func enterException(_ exception: MIPSException) {
+        exceptionObserver?(self, exception)
         let statusExceptionLevel: UInt32 = 0x2
         var vectorOffset: UInt32 = 0x180
         if (cp0Status & statusExceptionLevel) == 0 {
