@@ -61,6 +61,12 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     var foregroundColorIndex: UInt8 = 0
     var backgroundColorIndex: UInt8 = 0
     var patternRowY: Int = 0
+    /// Next column of the current pattern row. A row wider than one pattern
+    /// word takes several writes: words drawn without the block bit continue
+    /// along the row; a word drawn with the block bit ends the row, and the
+    /// next word starts at x start one row further on. Glyphs that fit one
+    /// word per row use the block bit on every word.
+    var patternColumnX: Int = 0
     var functionSelect: UInt32 = 0
     /// Last value written to every drawing and configuration register; reads
     /// of registers without modelled behaviour return it.
@@ -166,8 +172,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         drawingRegisterValues[Int(register >> 2)] = word
         switch register {
         case 0x00: commandRegister = word
-        case 0x0c: xStart = signedValue & 0xfff
-        case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart
+        case 0x0c: xStart = signedValue & 0xfff; patternColumnX = xStart
+        case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart; patternColumnX = xStart
         case 0x38: foregroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x5c: backgroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x84: xEnd = signedValue & 0xfff
@@ -308,14 +314,30 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         }
     }
 
+    var patternRowStep: Int { yStart <= yEnd ? 1 : -1 }
+
+    /// One pattern word: 16 pixels, or 32 with the length-32 flag (0x10),
+    /// clipped at x end. A word that would start past x end wraps to the
+    /// next row first (stop on x).
     func drawPatternRow(_ pattern: UInt32) {
         let opaque = (commandRegister & 0x800000) != 0
-        let rowWidth = min(32, abs(xEnd - xStart) + 1)
-        for column in 0..<rowWidth {
-            let bitIsSet = (pattern >> UInt32(31 - column)) & 1 != 0
-            if bitIsSet { plot(xStart + column, patternRowY, foregroundColorIndex) }
-            else if opaque { plot(xStart + column, patternRowY, backgroundColorIndex) }
+        let bitsPerWord = (commandRegister & 0x10) != 0 ? 32 : 16
+        if patternColumnX > xEnd {
+            patternRowY += patternRowStep
+            patternColumnX = xStart
         }
-        patternRowY += yStart <= yEnd ? 1 : -1
+        let spanWidth = min(bitsPerWord, xEnd - patternColumnX + 1)
+        guard spanWidth > 0 else { return }
+        for column in 0..<spanWidth {
+            let bitIsSet = (pattern >> UInt32(31 - column)) & 1 != 0
+            if bitIsSet { plot(patternColumnX + column, patternRowY, foregroundColorIndex) }
+            else if opaque { plot(patternColumnX + column, patternRowY, backgroundColorIndex) }
+        }
+        patternColumnX += spanWidth
+        let wordEndsRow = (commandRegister & 0x8) != 0
+        if wordEndsRow {
+            patternRowY += patternRowStep
+            patternColumnX = xStart
+        }
     }
 }

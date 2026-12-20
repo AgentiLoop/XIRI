@@ -81,3 +81,30 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         XCTAssertEqual(graphics.readRegister(offset: setWindow + 0x60, byteCount: 4), 0x07, "11-bit register high byte")
     }
 }
+
+final class EntryGraphicsPatternTests: XCTestCase {
+    func write(_ graphics: LightEntryGraphics, _ offset: UInt32, _ value: UInt32) {
+        _ = graphics.writeRegister(offset: LightEntryGraphics.registerWindowOffsetInSlot + offset, byteCount: 4, value: UInt64(value))
+    }
+
+    /// The PROM draws a 22-pixel-wide row as a 16-pixel word without the block
+    /// bit followed by a 6-pixel word with it; both land on the same row.
+    func testWideRowSpansTwoWordsOnOneRowThenAdvances() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x38, 7)
+        write(graphics, 0x0c, 0); write(graphics, 0x1c, 10); write(graphics, 0x88, 20)
+        for _ in 0..<2 {
+            write(graphics, 0x84, 15)
+            write(graphics, 0x00, 0x3000_05a1)                 // continue along the row
+            write(graphics, 0x800 + 0x60, 0x8000_0000)         // pixel 0
+            write(graphics, 0x84, 21)
+            write(graphics, 0x00, 0x3000_05a9)                 // block: ends the row
+            write(graphics, 0x800 + 0x60, 0x0400_0000)         // pixel 16 + 5 = 21
+        }
+        for row in [10, 11] {
+            XCTAssertEqual(graphics.frameBuffer[row * 1024 + 0], 7)
+            XCTAssertEqual(graphics.frameBuffer[row * 1024 + 21], 7)
+        }
+        XCTAssertEqual(graphics.frameBuffer[12 * 1024 + 0], 0)
+    }
+}
