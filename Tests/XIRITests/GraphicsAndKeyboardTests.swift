@@ -213,6 +213,45 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(graphics.pixel(8, 19), 0)
     }
 
+    func testMousePacketsEncodeAllButtonCombinations() {
+        for pressed in 0..<8 {
+            let controller = SerialCommunicationsController()
+            controller.channelB.enqueueMouseMovement(deltaX: 0, deltaY: 0,
+                left: pressed & 4 != 0, middle: pressed & 2 != 0, right: pressed & 1 != 0)
+            XCTAssertEqual(controller.channelB.hostInputQueue, [UInt8(0x87 ^ pressed), 0, 0, 0, 0])
+            XCTAssertTrue(controller.channelA.hostInputQueue.isEmpty)
+        }
+    }
+
+    func testMouseSplitsLargeSignedMovementWithoutLosingDistance() {
+        let controller = SerialCommunicationsController()
+        controller.channelB.enqueueMouseMovement(deltaX: 300, deltaY: -260, left: true, middle: false, right: true)
+        XCTAssertEqual(controller.channelB.hostInputQueue,
+            [0x82, 127, 129, 0, 0, 0x82, 127, 129, 0, 0, 0x82, 46, 250, 0, 0])
+        controller.channelB.enqueueMouseMovement(deltaX: -128, deltaY: 128, left: false, middle: false, right: false)
+        XCTAssertEqual(Array(controller.channelB.hostInputQueue.suffix(10)),
+            [0x87, 129, 127, 0, 0, 0x87, 255, 1, 0, 0])
+    }
+
+    func testMousePacketArrivesThroughChannelBWithReceiveInterrupts() {
+        let controller = SerialCommunicationsController()
+        _ = controller.writeRegister(offset: 3, byteCount: 1, value: 1)
+        _ = controller.writeRegister(offset: 3, byteCount: 1, value: 0x10)
+        _ = controller.writeRegister(offset: 3, byteCount: 1, value: 9)
+        _ = controller.writeRegister(offset: 3, byteCount: 1, value: 8)
+        controller.channelB.enqueueMouseMovement(deltaX: -5, deltaY: 7, left: false, middle: true, right: false)
+        controller.advanceEmulatedTime(toInstructionCount: 1000)
+        for byte: UInt64 in [0x85, 251, 7, 0, 0] {
+            XCTAssertTrue(controller.isInterruptAsserted)
+            _ = controller.writeRegister(offset: 0xb, byteCount: 1, value: 3)
+            XCTAssertEqual(controller.readRegister(offset: 0xb, byteCount: 1), 4)
+            XCTAssertEqual(controller.readRegister(offset: 7, byteCount: 1), byte)
+        }
+        XCTAssertFalse(controller.isInterruptAsserted)
+        XCTAssertEqual((controller.readRegister(offset: 3, byteCount: 1) ?? 0) & 1, 0)
+        XCTAssertTrue(controller.channelA.receiveQueue.isEmpty)
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)
