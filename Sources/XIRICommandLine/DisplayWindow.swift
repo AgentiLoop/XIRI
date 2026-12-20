@@ -19,6 +19,61 @@ final class IndigoScreenView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    private var mouseTrackingArea: NSTrackingArea?
+    private var mouseButtons: UInt = 0
+    private var mouseRemainder = NSPoint.zero
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let mouseTrackingArea { removeTrackingArea(mouseTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        mouseTrackingArea = area
+        window?.acceptsMouseMovedEvents = true
+    }
+
+    private func sendMouseMotion(_ event: NSEvent) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        mouseRemainder.x += event.deltaX * CGFloat(LightEntryGraphics.screenWidth) / bounds.width
+        mouseRemainder.y -= event.deltaY * CGFloat(LightEntryGraphics.screenHeight) / bounds.height
+        let dx = Int(mouseRemainder.x), dy = Int(mouseRemainder.y)
+        mouseRemainder.x -= CGFloat(dx); mouseRemainder.y -= CGFloat(dy)
+        guard dx != 0 || dy != 0 else { return }
+        sendMousePacket(deltaX: dx, deltaY: dy)
+    }
+
+    private func sendMousePacket(deltaX: Int = 0, deltaY: Int = 0) {
+        machine.keyboardMouseSerialController.channelB.enqueueMouseMovement(
+            deltaX: deltaX, deltaY: deltaY,
+            left: mouseButtons & 1 != 0, middle: mouseButtons & 4 != 0, right: mouseButtons & 2 != 0)
+    }
+
+    private func sendMouseButton(_ event: NSEvent, pressed: Bool) {
+        guard event.buttonNumber < 3 else { return }
+        window?.makeFirstResponder(self)
+        let mask = UInt(1) << event.buttonNumber
+        if pressed { mouseButtons |= mask } else { mouseButtons &= ~mask }
+        sendMousePacket()
+    }
+
+    func releaseMouseButtons() {
+        guard mouseButtons != 0 else { return }
+        mouseButtons = 0
+        mouseRemainder = .zero
+        sendMousePacket()
+    }
+
+    override func mouseMoved(with event: NSEvent) { sendMouseMotion(event) }
+    override func mouseDragged(with event: NSEvent) { sendMouseMotion(event) }
+    override func rightMouseDragged(with event: NSEvent) { sendMouseMotion(event) }
+    override func otherMouseDragged(with event: NSEvent) { sendMouseMotion(event) }
+    override func mouseDown(with event: NSEvent) { sendMouseButton(event, pressed: true) }
+    override func mouseUp(with event: NSEvent) { sendMouseButton(event, pressed: false) }
+    override func rightMouseDown(with event: NSEvent) { sendMouseButton(event, pressed: true) }
+    override func rightMouseUp(with event: NSEvent) { sendMouseButton(event, pressed: false) }
+    override func otherMouseDown(with event: NSEvent) { sendMouseButton(event, pressed: true) }
+    override func otherMouseUp(with event: NSEvent) { sendMouseButton(event, pressed: false) }
+
     func refreshIfChanged() {
         let generation = machine.entryGraphics.frameBufferGeneration
         guard generation != lastDrawnGeneration else { return }
@@ -66,7 +121,12 @@ final class DisplayWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        screenView.releaseMouseButtons()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        screenView.releaseMouseButtons()
         screenView.machine.requestStop(reason: "display window closed")
     }
 }
