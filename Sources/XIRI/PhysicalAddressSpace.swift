@@ -156,6 +156,11 @@ public final class PhysicalAddressSpace {
         if let memoryOffset = mainMemoryOffset(forPhysicalAddress: physicalAddress) {
             return UInt32(bigEndian: UnsafeRawPointer(mainMemoryBytes + Int(memoryOffset)).loadUnaligned(as: UInt32.self))
         }
+        // Boot PROM fast path: instruction fetches run from here until the OS loads.
+        let promOffset = physicalAddress &- PhysicalAddressSpace.bootPROMPhysicalBase
+        if promOffset < bootPROMSizeInBytes &- 3 {
+            return UInt32(bigEndian: UnsafeRawPointer(bootPROMBytes + Int(promOffset)).loadUnaligned(as: UInt32.self))
+        }
         return UInt32(truncatingIfNeeded: try readSlowPath(physicalAddress, byteCount: 4))
     }
 
