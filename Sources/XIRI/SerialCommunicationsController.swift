@@ -40,6 +40,20 @@ public final class SerialChannel {
         hostInputLock.unlock()
     }
 
+    /// SGI mouse(7): active-low L/M/R buttons followed by signed X1,Y1,X2,Y2.
+    /// Positive motion is right/up. Split large motion without losing distance.
+    public func enqueueMouseMovement(deltaX: Int, deltaY: Int, left: Bool, middle: Bool, right: Bool) {
+        let buttons: UInt8 = 0x80 | (left ? 0 : 4) | (middle ? 0 : 2) | (right ? 0 : 1)
+        var x = deltaX, y = deltaY
+        var bytes: [UInt8] = []
+        repeat {
+            let dx = max(-127, min(127, x)), dy = max(-127, min(127, y))
+            bytes.append(contentsOf: [buttons, UInt8(truncatingIfNeeded: dx), UInt8(truncatingIfNeeded: dy), 0, 0])
+            x -= dx; y -= dy
+        } while x != 0 || y != 0
+        enqueueHostInput(bytes)
+    }
+
     var receiveInterruptsEnabled: Bool { (writeRegisters[1] & 0x18) != 0 }
     var transmitInterruptsEnabled: Bool { (writeRegisters[1] & 0x02) != 0 }
 
