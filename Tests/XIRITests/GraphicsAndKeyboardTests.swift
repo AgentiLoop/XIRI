@@ -217,6 +217,49 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         XCTAssertEqual(graphics.palette[9], 0x123456)
     }
 
+    func testPaletteBanksRemainIndependentAndReadBackThroughDAC() {
+        let graphics = LightEntryGraphics()
+        func dac(_ function: UInt32, _ value: UInt64) {
+            select(graphics, function)
+            _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: value)
+        }
+        for bank in 0..<4 {
+            dac(0, 0x82); dac(6, UInt64(bank << 4 | 15))
+            dac(0, 9)
+            for component in [bank + 1, bank + 17, bank + 33] { dac(1, UInt64(component)) }
+        }
+        for bank in 0..<4 {
+            let expected = UInt32(bank + 1) << 16 | UInt32(bank + 17) << 8 | UInt32(bank + 33)
+            XCTAssertEqual(graphics.palette[bank * 256 + 9], expected)
+            dac(0, 0x82); dac(6, UInt64(bank << 4 | 15))
+            dac(3, 9); select(graphics, 1)
+            for component in [bank + 1, bank + 17, bank + 33] {
+                XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), UInt64(component))
+            }
+        }
+        graphics.plot(0, 0, 9)
+        XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff01_1121, "host bank selection must not switch the video palette")
+    }
+
+    func testControlRegisterTransfersAdvanceAddress() {
+        let graphics = LightEntryGraphics()
+        select(graphics, 0)
+        _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: 0x82)
+        select(graphics, 6)
+        for value: UInt64 in [0x1f, 0x0a, 0, 0] {
+            _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: value)
+        }
+        XCTAssertEqual(Array(graphics.colorMapControlRegisters[0x82...0x85]), [0x1f, 0x0a, 0, 0])
+        select(graphics, 0)
+        XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), 0x86)
+        select(graphics, 3)
+        _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: 0x82)
+        select(graphics, 6)
+        for value: UInt64 in [0x1f, 0x0a, 0, 0] {
+            XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), value)
+        }
+    }
+
     func testVideoControllerRegisterReadBackIsMaskedAndLatched() {
         let graphics = LightEntryGraphics()
         select(graphics, 5); _ = graphics.writeRegister(offset: goWindow + 0x60, byteCount: 4, value: 0)
