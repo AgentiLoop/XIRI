@@ -18,6 +18,7 @@ final class IndigoScreenView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var mouseTrackingArea: NSTrackingArea?
     private var mouseButtons: UInt = 0
