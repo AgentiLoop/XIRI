@@ -112,15 +112,41 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     /// Copies the frame buffer and hardware cursor out as 32-bit 0xFFRRGGBB pixels.
     public func renderTrueColorPixels() -> [UInt32] {
         frameBufferLock.lock(); defer { frameBufferLock.unlock() }
-        var pixels = frameBuffer.map { 0xff00_0000 | palette[Int($0)] }
-        // The captured IRIX VC1 mode selects a four-colour group in the 10-bit palette.
         let registers = videoControllerElements[0]
+        let ram = videoControllerElements[2]
+        let modes = videoControllerElements[1]
+        func ramWord(_ address: Int) -> Int {
+            Int(ram[address & 0x7fff]) << 8 | Int(ram[(address + 1) & 0x7fff])
+        }
+        let displayTable = Int(registers[0x40]) << 8 | Int(registers[0x41])
+        let displayTableEnd = Int(registers[0x42]) << 8 | Int(registers[0x43])
+        var pixels = [UInt32](repeating: 0xff00_0000, count: frameBuffer.count)
+        for y in 0..<Self.screenHeight {
+            let line = displayTable + y * 2
+            let lineTable = ramWord(line)
+            let count = line < displayTableEnd ? min(ramWord(lineTable), Self.screenWidth) : 0
+            var entry = 0
+            var mode = 0
+            for x in 0..<Self.screenWidth {
+                while entry < count {
+                    let run = ramWord(lineTable + 2 + entry * 2)
+                    guard run >> 5 <= x else { break }
+                    let modeAddress = (run & 31) * 2
+                    mode = Int(modes[modeAddress]) << 8 | Int(modes[modeAddress + 1])
+                    entry += 1
+                }
+                // VC1 indexed modes supply the two high address bits to LUT1.
+                let bank = (mode >> 2) & 3
+                let index = Int(frameBuffer[y * Self.screenWidth + x] & colorMapPixelMask)
+                pixels[y * Self.screenWidth + x] = 0xff00_0000 | palette[bank * 256 + index]
+            }
+        }
+        // The captured IRIX VC1 mode selects a four-colour group in the 10-bit palette.
         guard videoControllerSystemControl & 0x30 == 0x30 else { return pixels }
         let cursorPaletteBase = Int(registers[0x26]) << 2
         let base = (Int(registers[0x20]) << 8 | Int(registers[0x21])) & 0x7fff
         let left = (Int(registers[0x22]) << 8 | Int(registers[0x23])) - 140
         let top = (Int(registers[0x24]) << 8 | Int(registers[0x25])) - 39
-        let ram = videoControllerElements[2]
         for row in 0..<32 where top + row >= 0 && top + row < Self.screenHeight {
             for column in 0..<32 where left + column >= 0 && left + column < Self.screenWidth {
                 let address = base + row * 4 + column / 8
