@@ -1,0 +1,170 @@
+// IndigoMachine.swift
+// The SGI IRIS Indigo (IP20) system board: an R4000 processor, MC memory
+// controller, HPC1.5 with two Z85C30 SCCs, the INT2 interrupt controller and
+// 8254 timer, and the DP8573A clock. Boots either a real boot PROM image or,
+// with the built-in ARCS firmware, a kernel loaded directly into memory.
+
+import Foundation
+
+public final class IndigoMachine {
+    public struct Configuration {
+        public var mainMemorySizeInMegabytes: UInt32 = 64
+        public var bootPROMImagePath: String?
+        public var kernelImagePath: String?
+        public var kernelArguments: [String] = []
+        public var environmentVariables: [(name: String, value: String)] = [
+            ("cpufreq", "100"),
+            ("ConsoleIn", "serial(0)"),
+            ("ConsoleOut", "serial(0)"),
+            ("SystemPartition", "scsi(0)disk(1)rdisk(0)partition(8)"),
+            ("OSLoadPartition", "scsi(0)disk(1)rdisk(0)partition(0)"),
+            ("OSLoadOptions", "auto"),
+            ("dbaud", "9600"),
+            ("console", "d"),
+        ]
+        public var tracesUnclaimedBusAccesses = false
+        public var tracesFirmwareCalls = false
+        public init() {}
+    }
+
+    // Physical addresses of the Indigo's on-board devices (NetBSD GENERIC32_IP2x, hpc.c, int2reg.h).
+    public static let memoryControllerAddress: UInt32 = 0x1fa0_0000
+    public static let peripheralControllerAddress: UInt32 = 0x1fb8_0000
+    public static let interruptControllerAddress: UInt32 = 0x1fb8_01c0
+    public static let keyboardMouseSerialAddress: UInt32 = 0x1fb8_0d00
+    public static let serialPortsAddress: UInt32 = 0x1fb8_0d10
+    public static let realTimeClockAddress: UInt32 = 0x1fb8_0e00
+    /// INT2 local 0 bit used by both serial controllers (hpc.c device table).
+    public static let serialInterruptLocalZeroBit = 5
+
+    public let configuration: Configuration
+    public let physicalAddressSpace: PhysicalAddressSpace
+    public let processor: MIPSProcessor
+    public let memoryController: MemoryController
+    public let peripheralController = HighPerformancePeripheralController()
+    public let interruptController = InterruptControllerAndIntervalTimer()
+    public let keyboardMouseSerialController = SerialCommunicationsController()
+    public let serialPortsController = SerialCommunicationsController()
+    public let realTimeClock = RealTimeClock()
+    public let firmware: AdvancedRISCComputingFirmware
+    var timedDevices: [TimedDevice] = []
+
+    public private(set) var stopReason: String?
+
+    /// Serial port 1 of the Indigo (the console port): SCC at 0x1fb80d10, channel B.
+    public var consoleSerialChannel: SerialChannel { serialPortsController.channelB }
+    /// Serial port 2: channel A of the same SCC.
+    public var secondSerialChannel: SerialChannel { serialPortsController.channelA }
+
+    public init(configuration: Configuration) {
+        self.configuration = configuration
+        let memoryBytes = configuration.mainMemorySizeInMegabytes * 1024 * 1024
+        physicalAddressSpace = PhysicalAddressSpace(mainMemorySizeInBytes: memoryBytes)
+        physicalAddressSpace.logsUnclaimedAccesses = configuration.tracesUnclaimedBusAccesses
+        processor = MIPSProcessor(physicalAddressSpace: physicalAddressSpace)
+        memoryController = MemoryController(mainMemorySizeInBytes: memoryBytes)
+        firmware = AdvancedRISCComputingFirmware(physicalAddressSpace: physicalAddressSpace, environmentVariables: configuration.environmentVariables)
+        firmware.traceServiceCalls = configuration.tracesFirmwareCalls
+
+        physicalAddressSpace.attachDevice(memoryController, physicalStart: IndigoMachine.memoryControllerAddress, length: 0x2_0000, name: "MC")
+        physicalAddressSpace.attachDevice(peripheralController, physicalStart: IndigoMachine.peripheralControllerAddress, length: 0x8_0000, name: "HPC1.5")
+        physicalAddressSpace.attachDevice(interruptController, physicalStart: IndigoMachine.interruptControllerAddress, length: 0x40, name: "INT2")
+        physicalAddressSpace.attachDevice(keyboardMouseSerialController, physicalStart: IndigoMachine.keyboardMouseSerialAddress, length: 0x10, name: "SCC0")
+        physicalAddressSpace.attachDevice(serialPortsController, physicalStart: IndigoMachine.serialPortsAddress, length: 0x10, name: "SCC1")
+        physicalAddressSpace.attachDevice(realTimeClock, physicalStart: IndigoMachine.realTimeClockAddress, length: 0x200, name: "DP8573A")
+        physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
+
+        timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController]
+
+        interruptController.processorInterruptLineSetter = { [processor] lineIndex, asserted in
+            processor.setHardwareInterruptLine(lineIndex, asserted: asserted)
+        }
+        let serialInterruptUpdater: (Bool) -> Void = { [unowned self] _ in
+            let anySerialInterrupt = keyboardMouseSerialController.isInterruptAsserted || serialPortsController.isInterruptAsserted
+            interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.serialInterruptLocalZeroBit, asserted: anySerialInterrupt)
+        }
+        keyboardMouseSerialController.interruptLineSetter = serialInterruptUpdater
+        serialPortsController.interruptLineSetter = serialInterruptUpdater
+
+        processor.firmwareServiceCallHandler = { [unowned self] processor, serviceNumber in
+            firmware.handleServiceCall(processor, serviceNumber: serviceNumber)
+        }
+        firmware.machineStopRequestHandler = { [unowned self] reason in stopReason = reason }
+        firmware.consoleOutputHandler = { [unowned self] byte in consoleSerialChannel.transmittedByteHandler?(byte) }
+        firmware.consoleInputProvider = { [unowned self] in
+            let channel = consoleSerialChannel
+            channel.hostInputLock.lock(); defer { channel.hostInputLock.unlock() }
+            return channel.hostInputQueue.isEmpty ? nil : channel.hostInputQueue.removeFirst()
+        }
+        firmware.consoleInputAvailable = { [unowned self] in
+            let channel = consoleSerialChannel
+            channel.hostInputLock.lock(); defer { channel.hostInputLock.unlock() }
+            return !channel.hostInputQueue.isEmpty
+        }
+    }
+
+    /// Prepares the machine to run: loads the PROM or the kernel with built-in firmware.
+    public func powerOn() throws {
+        processor.resetProcessor()
+        if let promPath = configuration.bootPROMImagePath {
+            let promBytes = try [UInt8](Data(contentsOf: URL(fileURLWithPath: promPath)))
+            physicalAddressSpace.installBootPROMImage(promBytes)
+            processor.jump(to: 0xbfc0_0000)
+            return
+        }
+        installBuiltInPROMTrap()
+        var loadedRange: Range<UInt32>?
+        var entryPoint: UInt32 = 0xbfc0_0000
+        if let kernelPath = configuration.kernelImagePath {
+            let kernelBytes = try [UInt8](Data(contentsOf: URL(fileURLWithPath: kernelPath)))
+            let image = try ExecutableImageLoader.loadExecutable(kernelBytes, into: physicalAddressSpace)
+            loadedRange = image.lowestPhysicalAddress..<image.highestPhysicalAddress
+            entryPoint = image.entryPointAddress
+        }
+        firmware.installFirmwareStructures(loadedProgramPhysicalRange: loadedRange)
+        let programArguments = [configuration.kernelImagePath.map { "scsi(0)disk(1)rdisk(0)partition(0)/" + URL(fileURLWithPath: $0).lastPathComponent } ?? "unix"]
+            + configuration.kernelArguments
+        let arguments = firmware.writeProgramArguments(programArguments)
+        // As the PROM leaves it: kernel mode, interrupts off, CP0 usable, boot exception vectors.
+        processor.cp0Status = 0x1040_0000
+        processor.writeGeneralRegister(4, MIPSProcessor.signExtendWord(arguments.argumentCount))
+        processor.writeGeneralRegister(5, MIPSProcessor.signExtendWord(arguments.argumentVector))
+        processor.writeGeneralRegister(6, MIPSProcessor.signExtendWord(arguments.environmentVector))
+        processor.writeGeneralRegister(7, 0)
+        processor.writeGeneralRegister(29, MIPSProcessor.signExtendWord(AdvancedRISCComputingFirmware.firmwareStackTopAddress))
+        processor.writeGeneralRegister(31, MIPSProcessor.signExtendWord(0xbfc0_0000))
+        processor.jump(to: entryPoint)
+    }
+
+    /// Without a PROM image the PROM window holds service calls that report
+    /// any exception taken through the boot vectors (BEV = 1).
+    func installBuiltInPROMTrap() {
+        let trapWord = 0x7c00_0000 | AdvancedRISCComputingFirmware.unexpectedExceptionServiceNumber
+        var promImage = [UInt8](repeating: 0, count: 0x1000)
+        for wordOffset in stride(from: 0, to: promImage.count, by: 4) {
+            promImage[wordOffset] = UInt8(trapWord >> 24)
+            promImage[wordOffset + 1] = UInt8((trapWord >> 16) & 0xff)
+            promImage[wordOffset + 2] = UInt8((trapWord >> 8) & 0xff)
+            promImage[wordOffset + 3] = UInt8(trapWord & 0xff)
+        }
+        physicalAddressSpace.installBootPROMImage(promImage)
+    }
+
+    /// Runs up to `instructionCount` instructions in slices of 1000, keeping
+    /// devices in step. Returns false once the machine has stopped.
+    @discardableResult
+    public func run(instructionCount: UInt64) -> Bool {
+        let sliceLength = 1000
+        var remaining = instructionCount
+        while remaining > 0 && stopReason == nil {
+            let thisSlice = Int(min(UInt64(sliceLength), remaining))
+            processor.executeInstructions(thisSlice)
+            remaining -= UInt64(thisSlice)
+            let now = processor.executedInstructionCount
+            for device in timedDevices { device.advanceEmulatedTime(toInstructionCount: now) }
+        }
+        return stopReason == nil
+    }
+
+    public func requestStop(reason: String) { stopReason = reason }
+}

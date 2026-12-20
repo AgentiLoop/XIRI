@@ -1,0 +1,199 @@
+// SerialCommunicationsController.swift
+// A Zilog Z85C30 serial communications controller (SCC), as used by the
+// Indigo's HPC for the two serial ports (0x1fb80d10) and the keyboard/mouse
+// lines (0x1fb80d00). Each byte register sits in the low byte of a 32-bit
+// word: channel B control 0x3, channel B data 0x7, channel A control 0xb,
+// channel A data 0xf (NetBSD sgimips zs.c, struct zsdevice).
+//
+// Register semantics come from Zilog's Z80C30/Z85C30 SCC User Manual
+// (UM010901): WR0 commands, WR1 interrupt enables, WR9 master control,
+// RR0 status, RR3 interrupt-pending bits (readable on channel A only).
+// Characters are transferred to and from the host immediately; baud-rate
+// timing is not modelled.
+
+import Foundation
+
+public final class SerialChannel {
+    public let channelName: String
+    public var writeRegisters = [UInt8](repeating: 0, count: 16)
+    var registerPointer = 0
+    var receiveQueue: [UInt8] = []
+    var hostInputQueue: [UInt8] = []
+    let hostInputLock = NSLock()
+    var transmitInterruptPending = false
+    var receiveInterruptPending = false
+    var externalStatusInterruptPending = false
+    /// Receives every byte the guest transmits on this channel.
+    public var transmittedByteHandler: ((UInt8) -> Void)?
+
+    init(channelName: String) { self.channelName = channelName }
+
+    /// Host side: queue bytes for the guest to receive. Thread-safe.
+    public func enqueueHostInput(_ bytes: [UInt8]) {
+        hostInputLock.lock()
+        hostInputQueue.append(contentsOf: bytes)
+        hostInputLock.unlock()
+    }
+
+    var receiveInterruptsEnabled: Bool { (writeRegisters[1] & 0x18) != 0 }
+    var transmitInterruptsEnabled: Bool { (writeRegisters[1] & 0x02) != 0 }
+
+    func moveHostInputIntoReceiver() {
+        guard receiveQueue.isEmpty else { return }
+        hostInputLock.lock()
+        if !hostInputQueue.isEmpty { receiveQueue.append(hostInputQueue.removeFirst()) }
+        hostInputLock.unlock()
+        if !receiveQueue.isEmpty && receiveInterruptsEnabled { receiveInterruptPending = true }
+    }
+
+    func resetChannel() {
+        writeRegisters = [UInt8](repeating: 0, count: 16)
+        registerPointer = 0
+        receiveQueue.removeAll()
+        transmitInterruptPending = false
+        receiveInterruptPending = false
+        externalStatusInterruptPending = false
+    }
+}
+
+public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevice {
+    public let channelA = SerialChannel(channelName: "A")
+    public let channelB = SerialChannel(channelName: "B")
+    var masterInterruptEnable: Bool { (channelA.writeRegisters[9] & 0x08) != 0 }
+    var interruptVector: UInt8 = 0
+    /// Wired by the machine to the interrupt controller.
+    public var interruptLineSetter: ((Bool) -> Void)?
+
+    public init() {}
+
+    public var isInterruptAsserted: Bool {
+        guard masterInterruptEnable else { return false }
+        return channelA.transmitInterruptPending || channelA.receiveInterruptPending || channelA.externalStatusInterruptPending
+            || channelB.transmitInterruptPending || channelB.receiveInterruptPending || channelB.externalStatusInterruptPending
+    }
+
+    func updateInterruptLine() { interruptLineSetter?(isInterruptAsserted) }
+
+    public func advanceEmulatedTime(toInstructionCount currentInstructionCount: UInt64) {
+        channelA.moveHostInputIntoReceiver()
+        channelB.moveHostInputIntoReceiver()
+        updateInterruptLine()
+    }
+
+    // MARK: Registers
+
+    public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+        let channel = (offset & 0x8) != 0 ? channelA : channelB
+        let isDataRegister = (offset & 0x4) != 0
+        let value = isDataRegister ? readData(channel) : readControl(channel)
+        updateInterruptLine()
+        return UInt64(value)
+    }
+
+    public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        let channel = (offset & 0x8) != 0 ? channelA : channelB
+        let byteValue = UInt8(truncatingIfNeeded: value)
+        if (offset & 0x4) != 0 { writeData(channel, byteValue) } else { writeControl(channel, byteValue) }
+        updateInterruptLine()
+        return true
+    }
+
+    func readData(_ channel: SerialChannel) -> UInt8 {
+        guard !channel.receiveQueue.isEmpty else { return 0 }
+        let receivedByte = channel.receiveQueue.removeFirst()
+        channel.receiveInterruptPending = false
+        channel.moveHostInputIntoReceiver()
+        return receivedByte
+    }
+
+    func writeData(_ channel: SerialChannel, _ byteValue: UInt8) {
+        channel.transmittedByteHandler?(byteValue)
+        if channel.transmitInterruptsEnabled { channel.transmitInterruptPending = true }
+    }
+
+    func readControl(_ channel: SerialChannel) -> UInt8 {
+        let selectedRegister = channel.registerPointer
+        channel.registerPointer = 0
+        switch selectedRegister {
+        case 0, 4:
+            channel.moveHostInputIntoReceiver()
+            let receiveCharacterAvailable: UInt8 = channel.receiveQueue.isEmpty ? 0 : 0x01
+            let transmitBufferEmpty: UInt8 = 0x04
+            let dataCarrierDetect: UInt8 = 0x08
+            let clearToSend: UInt8 = 0x20
+            return receiveCharacterAvailable | transmitBufferEmpty | dataCarrierDetect | clearToSend
+        case 1, 5: return 0x01 // all sent, no errors
+        case 2, 6:
+            if channel === channelA { return interruptVector }
+            return modifiedInterruptVector()
+        case 3, 7:
+            guard channel === channelA else { return 0 }
+            var pendingBits: UInt8 = 0
+            if channelB.externalStatusInterruptPending { pendingBits |= 0x01 }
+            if channelB.transmitInterruptPending { pendingBits |= 0x02 }
+            if channelB.receiveInterruptPending { pendingBits |= 0x04 }
+            if channelA.externalStatusInterruptPending { pendingBits |= 0x08 }
+            if channelA.transmitInterruptPending { pendingBits |= 0x10 }
+            if channelA.receiveInterruptPending { pendingBits |= 0x20 }
+            return pendingBits
+        case 8: return readData(channel)
+        case 10: return 0
+        case 12: return channel.writeRegisters[12]
+        case 13: return channel.writeRegisters[13]
+        case 15: return channel.writeRegisters[15]
+        default: return 0
+        }
+    }
+
+    /// RR2 read through channel B: the vector with status in bits 3:1.
+    func modifiedInterruptVector() -> UInt8 {
+        var statusCode: UInt8 = 3 // no interrupt pending
+        if channelA.receiveInterruptPending { statusCode = 6 }
+        else if channelA.transmitInterruptPending { statusCode = 4 }
+        else if channelA.externalStatusInterruptPending { statusCode = 5 }
+        else if channelB.receiveInterruptPending { statusCode = 2 }
+        else if channelB.transmitInterruptPending { statusCode = 0 }
+        else if channelB.externalStatusInterruptPending { statusCode = 1 }
+        return (interruptVector & 0xf1) | (statusCode << 1)
+    }
+
+    func writeControl(_ channel: SerialChannel, _ byteValue: UInt8) {
+        let selectedRegister = channel.registerPointer
+        channel.registerPointer = 0
+        if selectedRegister == 0 {
+            channel.registerPointer = Int(byteValue & 7)
+            switch (byteValue >> 3) & 7 {
+            case 1: channel.registerPointer |= 8                    // point high
+            case 2: channel.externalStatusInterruptPending = false  // reset ext/status interrupts
+            case 5: channel.transmitInterruptPending = false        // reset Tx interrupt pending
+            default: break                                          // error reset, reset IUS: nothing latched
+            }
+            return
+        }
+        switch selectedRegister {
+        case 2:
+            interruptVector = byteValue
+            channelA.writeRegisters[2] = byteValue
+            channelB.writeRegisters[2] = byteValue
+        case 9:
+            channelA.writeRegisters[9] = byteValue
+            channelB.writeRegisters[9] = byteValue
+            switch byteValue >> 6 {
+            case 1: channelB.resetChannel(); channelB.writeRegisters[9] = byteValue
+            case 2: channelA.resetChannel(); channelA.writeRegisters[9] = byteValue
+            case 3:
+                channelA.resetChannel(); channelB.resetChannel()
+                channelA.writeRegisters[9] = byteValue & 0x3f
+                channelB.writeRegisters[9] = byteValue & 0x3f
+            default: break
+            }
+        default:
+            channel.writeRegisters[selectedRegister] = byteValue
+            if selectedRegister == 1 {
+                if !channel.transmitInterruptsEnabled { channel.transmitInterruptPending = false }
+                if !channel.receiveInterruptsEnabled { channel.receiveInterruptPending = false }
+                else if !channel.receiveQueue.isEmpty { channel.receiveInterruptPending = true }
+            }
+        }
+    }
+}

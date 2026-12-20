@@ -1,0 +1,20 @@
+XIRI
+Copyright (c) 2026 AgentiLoop.ai, a Logos InkPen LLC company.
+
+XIRI is distributed under the MIT License (see LICENSE). It is written from
+scratch in Swift. No GPL-licensed code (MAME, QEMU, GXemul and the like) was
+read, copied or translated.
+
+Hardware behaviour was taken from these public, non-GPL sources:
+
+  - MIPS R4000 Microprocessor User's Manual, 2nd edition (Joe Heinrich,
+    MIPS Technologies, 1994): instruction set, CP0, TLB, exception model, FPU.
+  - Advanced RISC Computing Specification, version 1.2 (ARC consortium, 1992):
+    System Parameter Block, firmware vector, component tree, memory descriptors.
+  - Zilog Z80C30/Z85C30 SCC User Manual (UM010901).
+  - Intel 8254 Programmable Interval Timer data sheet (231164).
+  - National Semiconductor DP8573A Real Time Clock data sheet.
+  - The NetBSD/sgimips port (BSD licensed): register offsets and device
+    addresses of the IP20 board from int2reg.h, imcreg.h, hpcreg.h, hpc.c,
+    zs.c, dpclock.c, arcbios.h and GENERIC32_IP2x. Only facts (addresses,
+    bit positions) are used; no NetBSD code is included.
