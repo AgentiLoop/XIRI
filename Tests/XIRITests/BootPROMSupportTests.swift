@@ -41,6 +41,28 @@ final class BootPROMSupportTests: XCTestCase {
 
     func bits(_ value: Int, count: Int) -> [Bool] { (0..<count).map { (value >> (count - 1 - $0)) & 1 == 1 } }
 
+    func testSerialEEPROMFactoryEthernetIdentity() {
+        let eeprom = MicrowireSerialEEPROM()
+        XCTAssertEqual(Array(eeprom.contentsAsBigEndianBytes.suffix(6)), [0x08, 0x00, 0x69, 0x12, 0x34, 0x56])
+        XCTAssertTrue(eeprom.storedWords.prefix(125).allSatisfy { $0 == 0xffff })
+        for (address, expected) in [(125, 0x0800), (126, 0x6912), (127, 0x3456)] {
+            send(eeprom, bits: [true] + bits(2, count: 2) + bits(address, count: 8))
+            XCTAssertFalse(eeprom.dataOutputLevel)
+            var value = 0
+            for _ in 0..<16 { clock(eeprom, false); value = value << 1 | (eeprom.dataOutputLevel ? 1 : 0) }
+            XCTAssertEqual(value, expected)
+            eeprom.updatePins(chipSelect: false, serialClock: false, dataInput: false)
+        }
+    }
+
+    func testSerialEEPROMLoadPreservesExistingIdentity() {
+        let eeprom = MicrowireSerialEEPROM()
+        var image = [UInt8](repeating: 0xa5, count: 256)
+        image.replaceSubrange(250..<256, with: [0x08, 0x00, 0x69, 0xab, 0xcd, 0xef])
+        eeprom.loadContents(bigEndianBytes: image)
+        XCTAssertEqual(eeprom.contentsAsBigEndianBytes, image)
+    }
+
     func testSerialEEPROMWriteEnableWriteAndReadBack() {
         let eeprom = MicrowireSerialEEPROM()
         var savedWords: [UInt16]?
