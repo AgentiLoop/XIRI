@@ -293,7 +293,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let address = element == 2 ? videoControllerAddress & 0x7fff : videoControllerAddress
                 videoControllerElements[element][address] = byteValue & mask
                 videoControllerAddress = (videoControllerAddress + 1) & 0xffff
-                if element == 0 || element == 2 { frameBufferGeneration &+= 1 }
+                if element <= 2 { frameBufferGeneration &+= 1 }
             }
         case 0x58:
             switch functionSelect {
@@ -316,7 +316,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                     colorMapWriteComponent = 0
                     colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
                 }
-            case 2: colorMapPixelMask = byteValue
+            case 2:
+                colorMapPixelMask = byteValue
+                frameBufferGeneration &+= 1
             case 6:
                 colorMapControlRegisters[colorMapWriteAddress] = byteValue
                 colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
