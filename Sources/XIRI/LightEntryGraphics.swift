@@ -348,12 +348,13 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         let xStep = xStart <= xEnd ? 1 : -1
         let count = (commandRegister & 0x20) != 0 ? 4 : 1
         let remaining = (xEnd - patternColumnX) * xStep + 1
-        let span = max(0, min(count, remaining))
+        let repeatsToXEnd = word != nil && (commandRegister & 0x100) != 0
+        let span = max(0, repeatsToXEnd ? remaining : min(count, remaining))
         var loaded: UInt32 = 0
-        if (patternRowY - yStart) * patternRowStep >= 0 && (yEnd - patternRowY) * patternRowStep >= 0 {
+        if (commandRegister & 0x8) == 0 || ((patternRowY - yStart) * patternRowStep >= 0 && (yEnd - patternRowY) * patternRowStep >= 0) {
             for index in 0..<span {
                 let x = patternColumnX + index * xStep
-                let shift = UInt32(24 - index * 8)
+                let shift = UInt32(24 - (index % count) * 8)
                 if let word {
                     plot(x, patternRowY, UInt8(truncatingIfNeeded: word >> shift))
                 } else {
