@@ -350,10 +350,11 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
             port(0x60, 5, UInt64(address >> 8)); port(0x60, 4, UInt64(address & 255))
             for byte in bytes { port(0x60, element, UInt64(byte)) }
         }
-        port(0x58, 0, 0x82); port(0x58, 6, 15)
-        port(0x58, 4, 1)
-        for byte: UInt64 in [255, 0, 0, 0, 255, 0, 255, 255, 255] { port(0x58, 5, byte) }
-        vc(0x20, 0, [0x10, 0, 0, 150, 0, 59, 0])
+        port(0x58, 0, 0x82); port(0x58, 6, 0x3f)
+        port(0x58, 0, 33)
+        for byte: UInt64 in [255, 0, 0, 0, 255, 0, 255, 255, 255] { port(0x58, 1, byte) }
+        port(0x58, 0, 0x82); port(0x58, 6, 0x1f)
+        vc(0x20, 0, [0x10, 0, 0, 150, 0, 59, 0xc8])
         vc(0x9000, 2, [0xa0]) // SRAM aliases at 32 KB.
         vc(0x1080, 2, [0x60])
         port(0x60, 6, 0x30)
