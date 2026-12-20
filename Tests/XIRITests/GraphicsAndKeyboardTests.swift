@@ -144,6 +144,24 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(graphics.frameBufferGeneration, generation)
     }
 
+    func testLineStippleRowsDoNotFillTheWholeRectangle() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x0c, 336); write(graphics, 0x1c, 578)
+        write(graphics, 0x84, 341); write(graphics, 0x88, 580)
+        write(graphics, 0x38, 7); write(graphics, 0x5c, 4)
+        write(graphics, 0x68, 0x0007_0000)
+        write(graphics, 0x00, 0x3000_09a9)
+        write(graphics, 0x864, 0xffff_ffff)
+        XCTAssertEqual(Array(graphics.frameBuffer[578 * 1024 + 336..<578 * 1024 + 342]), [7, 7, 7, 7, 7, 7])
+        XCTAssertEqual(graphics.frameBuffer[579 * 1024 + 336], 0, "one stipple write draws only one row")
+        write(graphics, 0x864, 0x30c3_0c30)
+        XCTAssertEqual(Array(graphics.frameBuffer[579 * 1024 + 336..<579 * 1024 + 342]), [0, 0, 7, 7, 0, 0])
+        write(graphics, 0x00, 0x3040_09a9)
+        write(graphics, 0x864, 0x30c3_0c30)
+        XCTAssertEqual(Array(graphics.frameBuffer[580 * 1024 + 336..<580 * 1024 + 342]), [4, 4, 7, 7, 4, 4])
+        XCTAssertEqual(graphics.frameBuffer[580 * 1024 + 342], 0)
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)

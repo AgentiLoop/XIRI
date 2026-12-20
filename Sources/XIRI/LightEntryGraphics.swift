@@ -318,11 +318,12 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             transferHostPixels(writing: nil)
             return
         }
-        let usesPattern = (commandRegister & 0x400) != 0
+        let usesPattern = (commandRegister & 0xc00) != 0
         let copiesFromScreen = (commandRegister & 0x80000) != 0
         let usesHostColor = (commandRegister & 0x200000) != 0
         if usesPattern {
-            guard register == 0x60, let pattern = value else { return }
+            let patternRegister: UInt32 = (commandRegister & 0x400) != 0 ? 0x60 : 0x64
+            guard register == patternRegister, let pattern = value else { return }
             drawPatternRow(pattern)
         } else if copiesFromScreen {
             guard register == 0x34, let move = value else { return }
@@ -390,7 +391,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     /// clipped at x end. A word that would start past x end wraps to the
     /// next row first (stop on x).
     func drawPatternRow(_ pattern: UInt32) {
-        let opaque = (commandRegister & 0x800000) != 0
+        let opaque = (commandRegister & ((commandRegister & 0x400) != 0 ? 0x800000 : 0x400000)) != 0
         let bitsPerWord = (commandRegister & 0x10) != 0 ? 32 : 16
         if patternColumnX > xEnd {
             patternRowY += patternRowStep
