@@ -139,6 +139,11 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         if offset < 0x1000 {
             let isGo = offset >= 0x800
             let register = (offset & 0x7ff) & ~3
+            if isGo && register == 0x70 && (commandRegister & 7) == 3 {
+                let previous = drawingRegisterValues[0x70 >> 2]
+                executeCommand(triggeredByRegister: register, value: nil)
+                return UInt64(previous)
+            }
             if isGo { executeCommand(triggeredByRegister: register, value: nil) }
             switch register {
             case 0x00: return UInt64(commandRegister)
@@ -304,19 +309,59 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
 
     func executeCommand(triggeredByRegister register: UInt32, value: UInt32?) {
-        guard (commandRegister & 0x1) != 0 else { return } // NOP
+        let opcode = commandRegister & 7
+        guard opcode == 1 || opcode == 3 else { return }
         frameBufferLock.lock()
-        defer { frameBufferLock.unlock(); frameBufferGeneration &+= 1 }
+        defer { frameBufferLock.unlock() }
+        if opcode == 3 {
+            guard register == 0x70 else { return }
+            transferHostPixels(writing: nil)
+            return
+        }
         let usesPattern = (commandRegister & 0x400) != 0
         let copiesFromScreen = (commandRegister & 0x80000) != 0
+        let usesHostColor = (commandRegister & 0x200000) != 0
         if usesPattern {
             guard register == 0x60, let pattern = value else { return }
             drawPatternRow(pattern)
         } else if copiesFromScreen {
             guard register == 0x34, let move = value else { return }
             copyBlock(sourceOffsetX: Int(Int16(truncatingIfNeeded: move >> 16)), sourceOffsetY: Int(Int16(truncatingIfNeeded: move)))
+        } else if usesHostColor {
+            guard register == 0x70, let word = value else { return }
+            transferHostPixels(writing: word)
         } else {
             fillBlock()
+        }
+        frameBufferGeneration &+= 1
+    }
+
+    func transferHostPixels(writing word: UInt32?) {
+        if (commandRegister & 0x80) == 0 {
+            patternColumnX = xStart
+            patternRowY = yStart
+        }
+        let xStep = xStart <= xEnd ? 1 : -1
+        let count = (commandRegister & 0x20) != 0 ? 4 : 1
+        let remaining = (xEnd - patternColumnX) * xStep + 1
+        let span = max(0, min(count, remaining))
+        var loaded: UInt32 = 0
+        if (patternRowY - yStart) * patternRowStep >= 0 && (yEnd - patternRowY) * patternRowStep >= 0 {
+            for index in 0..<span {
+                let x = patternColumnX + index * xStep
+                let shift = UInt32(24 - index * 8)
+                if let word {
+                    plot(x, patternRowY, UInt8(truncatingIfNeeded: word >> shift))
+                } else {
+                    loaded |= UInt32(pixel(x, patternRowY)) << shift
+                }
+            }
+        }
+        if word == nil { drawingRegisterValues[0x70 >> 2] = loaded }
+        patternColumnX += span * xStep
+        if (xEnd - patternColumnX) * xStep < 0 && (commandRegister & 0x8) != 0 {
+            patternColumnX = xStart
+            patternRowY += patternRowStep
         }
     }
 

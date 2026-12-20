@@ -98,6 +98,52 @@ final class GraphicsAndKeyboardTests: XCTestCase {
 
 
 
+    func testHostPixelQuadWriteAndPipelinedReadback() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x0c, 0); write(graphics, 0x1c, 0)
+        write(graphics, 0x84, 3); write(graphics, 0x88, 0)
+        write(graphics, 0x78, 0xffff)
+        write(graphics, 0x47a8, 0x2000_0000)
+        write(graphics, 0x38, 7)
+        write(graphics, 0x00, 0x3020_0021)
+        write(graphics, 0x870, 0x0108_1020)
+        XCTAssertEqual(Array(graphics.frameBuffer[0..<5]), [1, 8, 16, 32, 0])
+
+        write(graphics, 0x70, 0xdead_beef)
+        write(graphics, 0x00, 0x3020_0023)
+        let beforeRead = graphics.frameBuffer
+        let generation = graphics.frameBufferGeneration
+        XCTAssertEqual(read(graphics, 0x870), 0xdead_beef, "first read returns the previous host latch")
+        XCTAssertEqual(read(graphics, 0x70), 0x0108_1020, "set window reads the fetched latch without advancing")
+        XCTAssertEqual(read(graphics, 0x870), 0x0108_1020)
+        XCTAssertEqual(graphics.frameBuffer, beforeRead, "LDPIXEL must not draw")
+        XCTAssertEqual(graphics.frameBufferGeneration, generation)
+    }
+
+    func testHostPixelQuadsContinueAcrossPartialRows() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x0c, 20); write(graphics, 0x1c, 10)
+        write(graphics, 0x84, 25); write(graphics, 0x88, 11)
+        write(graphics, 0x78, 0xffff)
+        write(graphics, 0x47a8, 0x2000_0000)
+        write(graphics, 0x00, 0x3020_00a9)
+        for word: UInt32 in [0x0102_0304, 0x0506_aabb, 0x0708_090a, 0x0b0c_ccdd] {
+            write(graphics, 0x870, word)
+        }
+        XCTAssertEqual(Array(graphics.frameBuffer[10 * 1024 + 20..<10 * 1024 + 27]), [1, 2, 3, 4, 5, 6, 0])
+        XCTAssertEqual(Array(graphics.frameBuffer[11 * 1024 + 20..<11 * 1024 + 27]), [7, 8, 9, 10, 11, 12, 0])
+        write(graphics, 0x0c, 20); write(graphics, 0x1c, 10)
+        write(graphics, 0x00, 0x0020_00ab)
+        let beforeRead = graphics.frameBuffer
+        let generation = graphics.frameBufferGeneration
+        _ = read(graphics, 0x870)
+        for word: UInt64 in [0x0102_0304, 0x0506_0000, 0x0708_090a, 0x0b0c_0000] {
+            XCTAssertEqual(read(graphics, 0x870), word)
+        }
+        XCTAssertEqual(graphics.frameBuffer, beforeRead)
+        XCTAssertEqual(graphics.frameBufferGeneration, generation)
+    }
+
     func testKeyboardAnswersConfigurationRequestAndTypesShiftedKeys() {
         let controller = SerialCommunicationsController()
         let keyboard = SiliconGraphicsKeyboard(serialChannel: controller.channelA)
