@@ -495,6 +495,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     /// clipped at x end. A word that would start past x end wraps to the
     /// next row first (stop on x).
     func drawPatternRow(_ pattern: UInt32) {
+        if (commandRegister & 0x80) == 0 {
+            patternColumnX = xStart
+            patternRowY = yStart
+        }
         let opaque = (commandRegister & ((commandRegister & 0x400) != 0 ? 0x800000 : 0x400000)) != 0
         let bitsPerWord = (commandRegister & 0x10) != 0 ? 32 : 16
         if patternColumnX > xEnd {
