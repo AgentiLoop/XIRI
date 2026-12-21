@@ -40,8 +40,89 @@ final class RecordingPorts: MemoryMappedDevice {
         return true
     }
 }
+// Candidate interpretation only: ICS1562B datasheet, serial mapping pp. 11-14.
+// https://media.digikey.com/pdf/Data%20Sheets/IDT/ICS1562B.pdf
+// Matching a packet does not identify the XS24 chip or its board wiring.
+struct ClockCandidate {
+    let bits: UInt64
 
-require(CommandLine.arguments.count == 2, "supply the local IP20 -005 PROM path")
+    init?(_ samples: [UInt64]) {
+        guard samples.count == 56 else { return nil }
+        var packed: UInt64 = 0
+        for (index, sample) in samples.enumerated() {
+            guard sample & ~UInt64(1) == (index == 55 ? 2 : 0) else { return nil }
+            packed |= (sample & 1) << index
+        }
+        bits = packed
+    }
+
+    func field(_ first: Int, _ width: Int = 1) -> UInt64 {
+        (bits >> (first - 1)) & ((UInt64(1) << width) - 1)
+    }
+
+    var m: UInt64 { field(33, 6) }
+    var a: UInt64 { field(41, 4) }
+    var referenceDivider: UInt64 { field(49, 7) + 1 }
+    var feedbackDivider: UInt64 {
+        ((m + 1) * (a == 0 ? 7 : 6) + a) * (field(40) == 0 ? 1 : 2)
+    }
+    var ordinaryPLL: Bool {
+        // Report a ratio only for the internal-feedback, non-reset PLL path.
+        field(5) == 0 && field(31) == 0 && field(45) == 0 &&
+        field(6, 4) == 0 && field(11, 2) == 0 && field(13, 2) < 3 && a <= m
+    }
+    var report: String {
+        let fields = "M=\(m) A=\(a) Rdiv=\(referenceDivider) double=\(field(40)) S=\(field(13, 2))"
+        guard ordinaryPLL else { return fields + " ratio=uninterpreted" }
+        let denominator = referenceDivider * (UInt64(1) << field(13, 2))
+        return fields + " CLK/reference=\(feedbackDivider)/\(denominator)"
+    }
+}
+
+func testClockCandidate() {
+    func samples(_ bits: UInt64) -> [UInt64] {
+        (0..<56).map { ((bits >> $0) & 1) | ($0 == 55 ? 2 : 0) }
+    }
+    // Synthetic inputs only; no PROM bytes or observed table constants.
+    for bit in 0..<56 {
+        let value = UInt64(1) << bit
+        require(ClockCandidate(samples(value))?.bits == value, "candidate bit order")
+    }
+    let zero = samples(0)
+    require(ClockCandidate(Array(zero.dropLast())) == nil, "short packet accepted")
+    require(ClockCandidate(zero + [0]) == nil, "long packet accepted")
+    for index in 0..<56 {
+        var broken = zero
+        broken[index] ^= 2
+        require(ClockCandidate(broken) == nil, "incorrect latch position accepted")
+        broken = zero
+        broken[index] |= 4
+        require(ClockCandidate(broken) == nil, "unknown sample bit accepted")
+    }
+    let base = UInt64(9) << 32 | UInt64(4) << 48
+    let special = ClockCandidate(samples(base))!
+    require(special.m == 9 && special.a == 0 && special.referenceDivider == 5 &&
+            special.feedbackDivider == 70 && special.ordinaryPLL, "A=0 divider")
+    let regular = ClockCandidate(samples(base | UInt64(3) << 40 | UInt64(1) << 12))!
+    require(regular.feedbackDivider == 63 && regular.report.hasSuffix("63/10"), "PLL ratio")
+    let doubled = ClockCandidate(samples(base | UInt64(1) << 39 | UInt64(2) << 12))!
+    require(doubled.feedbackDivider == 140 && doubled.report.hasSuffix("140/20"), "double/post-scale")
+    for bit in [5, 6, 7, 8, 9, 11, 12, 31, 45] {
+        require(!ClockCandidate(samples(base | UInt64(1) << (bit - 1)))!.ordinaryPLL,
+                "nonordinary mode reported as ordinary PLL")
+    }
+    require(!ClockCandidate(samples(base | UInt64(3) << 12))!.ordinaryPLL, "AUX mode")
+    require(!ClockCandidate(samples(base | UInt64(10) << 40))!.ordinaryPLL, "A exceeds M")
+    require(ClockCandidate(samples(UInt64(127) << 48))!.referenceDivider == 128, "R boundary")
+    print("PASS synthetic clock-candidate decoder checks (not board validation)")
+}
+
+testClockCandidate()
+if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--self-test" {
+    exit(0)
+}
+require(CommandLine.arguments.count == 2, "supply the local IP20 -005 PROM path or --self-test")
+
 let image = IndigoMachine.bigEndianBootPROMImage(Array(try Data(contentsOf:
     URL(fileURLWithPath: CommandLine.arguments[1]))))
 require(image.count >= 0x508fb, "PROM too short for the inspected routine and tables")
@@ -119,6 +200,14 @@ for revision: UInt8 in [3, 4] {
         require(ports.writes == expected, "write sequence mismatch for revision \(revision), monitor \(monitor)")
         require(delays == (revision < 4 ? [] : [3]), "unexpected delay calls")
         print("PASS revision=\(revision) monitor=\(monitor) instructions=\(cpu.executedInstructionCount) writes=\(ports.writes.count) intercepted-delays=\(delays)")
+        if revision == 4 && monitor != 6 {
+            let samples = ports.writes.filter { $0.offset == 0x6c020 }.map { $0.value }
+            guard let candidate = ClockCandidate(samples) else {
+                require(false, "recorded serial packet does not match candidate framing")
+                exit(1)
+            }
+            print("  HYPOTHESIS ICS1562B-201: \(candidate.report); chip/wiring unverified")
+        }
         for write in ports.writes {
             print(String(format: "  W1 %08x %02llx", 0x1f000000 + write.offset, write.value))
         }
