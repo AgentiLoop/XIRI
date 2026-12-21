@@ -49,6 +49,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     public static let screenWidth = 1024
     public static let screenHeight = 768
 
+
+    /// Independent two-bit overlay plane used by IRIX menus and window outlines.
+    var overlayBuffer = [UInt8](repeating: 0, count: 1024 * 768)
+
     /// Colour indices, one byte per pixel, row-major.
     public private(set) var frameBuffer = [UInt8](repeating: 0, count: 1024 * 768)
     /// Four 256-entry Bt479 palette banks as 0x00RRGGBB.
@@ -139,6 +143,12 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let bank = (mode >> 2) & 3
                 let index = Int(frameBuffer[y * Self.screenWidth + x] & colorMapPixelMask)
                 pixels[y * Self.screenWidth + x] = 0xff00_0000 | palette[bank * 256 + index]
+                let overlay = Int(overlayBuffer[y * Self.screenWidth + x])
+                if overlay != 0 {
+                    // Captured AUXVIDEO_MAP=0x31 selects menu entries 0x311...0x313.
+                    let base = (Int(registers[0x62]) << 4) & 0x3ff
+                    pixels[y * Self.screenWidth + x] = 0xff00_0000 | palette[base + overlay]
+                }
             }
         }
         // The captured IRIX VC1 mode selects a four-colour group in the 10-bit palette.
@@ -373,14 +383,19 @@ public final class LightEntryGraphics: MemoryMappedDevice {
 
     // MARK: Drawing
 
+    var drawsOverlay: Bool { configurationRegisterValues[0x18 >> 2] & 0x4000_0000 != 0 }
+
     func plot(_ x: Int, _ y: Int, _ colorIndex: UInt8) {
         guard x >= 0 && x < LightEntryGraphics.screenWidth && y >= 0 && y < LightEntryGraphics.screenHeight else { return }
-        frameBuffer[y * LightEntryGraphics.screenWidth + x] = colorIndex
+        let index = y * LightEntryGraphics.screenWidth + x
+        if drawsOverlay { overlayBuffer[index] = colorIndex & 3 }
+        else { frameBuffer[index] = colorIndex }
     }
 
     func pixel(_ x: Int, _ y: Int) -> UInt8 {
         guard x >= 0 && x < LightEntryGraphics.screenWidth && y >= 0 && y < LightEntryGraphics.screenHeight else { return 0 }
-        return frameBuffer[y * LightEntryGraphics.screenWidth + x]
+        let index = y * LightEntryGraphics.screenWidth + x
+        return drawsOverlay ? overlayBuffer[index] : frameBuffer[index]
     }
 
     func executeCommand(triggeredByRegister register: UInt32, value: UInt32?) {
@@ -449,8 +464,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         for y in rowRange where y >= 0 && y < LightEntryGraphics.screenHeight {
             let clampedLeft = max(0, leftColumn), clampedRight = min(LightEntryGraphics.screenWidth - 1, rightColumn)
             guard clampedLeft <= clampedRight else { continue }
-            let rowBase = y * LightEntryGraphics.screenWidth
-            for x in clampedLeft...clampedRight { frameBuffer[rowBase + x] = foregroundColorIndex }
+            for x in clampedLeft...clampedRight { plot(x, y, foregroundColorIndex) }
         }
     }
 
