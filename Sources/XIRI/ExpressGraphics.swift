@@ -1,0 +1,43 @@
+// ExpressGraphics.swift
+// Initial GR2/XS24 host interface; not yet a bootable graphics device.
+// Register addresses and probe value: NetBSD grtworeg.h revision 1.2
+// (2005-12-11), memory map and HQ2_MYSTERY. Only hardware facts are used.
+// Shared RAM uses the machine's big-endian byte order. Subword accesses
+// here are a model assumption awaiting real-board/PROM validation.
+// Unknown registers deliberately fail instead of pretending commands finish.
+
+public final class ExpressGraphics: MemoryMappedDevice {
+    public static let physicalAddress: UInt32 = 0x1f00_0000
+    public static let graphicsSlotLength: UInt32 = 0x0040_0000
+    public static let sharedMemorySize: UInt32 = 0x0002_0000
+    public static let identificationOffset: UInt32 = 0x0006_a07c
+
+    private var sharedMemory = [UInt8](repeating: 0, count: Int(sharedMemorySize))
+
+    public init() {}
+
+    private func sharedMemoryRange(offset: UInt32, byteCount: Int) -> Range<Int>? {
+        guard byteCount == 1 || byteCount == 2 || byteCount == 4 || byteCount == 8,
+              offset < Self.sharedMemorySize,
+              UInt32(byteCount) <= Self.sharedMemorySize - offset else { return nil }
+        return Int(offset)..<(Int(offset) + byteCount)
+    }
+
+    public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+        if offset == Self.identificationOffset && byteCount == 4 {
+            return 0xdead_beef
+        }
+        guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return nil }
+        var value: UInt64 = 0
+        for index in range { value = (value << 8) | UInt64(sharedMemory[index]) }
+        return value
+    }
+
+    public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return false }
+        for (byte, index) in range.enumerated() {
+            sharedMemory[index] = UInt8(truncatingIfNeeded: value >> ((byteCount - 1 - byte) * 8))
+        }
+        return true
+    }
+}
