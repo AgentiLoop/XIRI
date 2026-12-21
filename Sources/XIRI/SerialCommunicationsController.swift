@@ -47,7 +47,8 @@ public final class SerialChannel {
         var x = deltaX, y = deltaY
         var bytes: [UInt8] = []
         repeat {
-            let dx = max(-127, min(127, x)), dy = max(-127, min(127, y))
+            // Keep motion bytes outside the 0x80...0x87 packet-header range.
+            let dx = max(-120, min(127, x)), dy = max(-120, min(127, y))
             bytes.append(contentsOf: [buttons, UInt8(truncatingIfNeeded: dx), UInt8(truncatingIfNeeded: dy), 0, 0])
             x -= dx; y -= dy
         } while x != 0 || y != 0
