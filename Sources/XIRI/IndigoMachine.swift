@@ -114,6 +114,12 @@ public final class IndigoMachine {
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
         memoryController.physicalWordReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readWord(address) }
         memoryController.physicalWordWriter = { [physicalAddressSpace] address, value in (try? physicalAddressSpace.writeWord(address, value)) != nil }
+        memoryController.graphicsDMAWordWriter = { [entryGraphics, physicalAddressSpace] address, value, lanes in
+            if configuration.hasEntryGraphics && address == 0x1f3f_0870 {
+                return entryGraphics.writeDMAWord(value, byteLaneMask: lanes)
+            }
+            return (try? physicalAddressSpace.writeWord(address, value)) != nil
+        }
         memoryController.physicalByteReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readByte(address) }
         memoryController.physicalByteWriter = { [physicalAddressSpace] address, value in (try? physicalAddressSpace.writeByte(address, value)) != nil }
         memoryController.physicalMemoryWriter = { [physicalAddressSpace] bytes, address in
