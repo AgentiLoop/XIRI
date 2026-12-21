@@ -11,7 +11,7 @@ final class Bt479ColorTransferTests: XCTestCase {
 
     func readDAC(_ graphics: LightEntryGraphics, _ function: UInt64) -> UInt64? {
         _ = graphics.writeRegister(offset: 0x003f_47ec, byteCount: 4, value: function)
-        return graphics.readRegister(offset: 0x003f_4fe8, byteCount: 4)
+        return graphics.fetchPort(0x003f_4fe8)
     }
 
     func testSixBitTransfersIgnoreUpperBitsInEveryPaletteBank() {

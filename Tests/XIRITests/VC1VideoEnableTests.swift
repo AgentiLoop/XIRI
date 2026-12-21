@@ -51,14 +51,14 @@ final class VC1VideoEnableTests: XCTestCase {
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff123456)
         control(graphics, 0)
         XCTAssertGreaterThan(graphics.frameBufferGeneration, generation)
-        XCTAssertEqual(graphics.readRegister(offset: 0x003f_4ff0, byteCount: 4), 0)
+        XCTAssertEqual(graphics.fetchPort(0x003f_4ff0), 0)
         let blankGeneration = graphics.frameBufferGeneration
         control(graphics, 4, go: false)
         XCTAssertEqual(graphics.frameBufferGeneration, blankGeneration)
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff000000)
         control(graphics, 4)
         XCTAssertGreaterThan(graphics.frameBufferGeneration, blankGeneration)
-        XCTAssertEqual(graphics.readRegister(offset: 0x003f_4ff0, byteCount: 4), 4)
+        XCTAssertEqual(graphics.fetchPort(0x003f_4ff0), 4)
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff123456)
     }
 

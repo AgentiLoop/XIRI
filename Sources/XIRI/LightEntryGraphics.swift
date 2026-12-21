@@ -20,8 +20,8 @@
 //     0x64 context toggle  0x68 configuration mode (bit 0 busy)  0x6c xywin
 // Each configuration port is a latch. A write to the set window only loads
 // the latch; a write to the go window also transfers it to the device chosen
-// by the function select, and a read of the go window fetches from that
-// device into the latch, which the set window then returns.
+// by the function select. A read of the go window returns the latch and
+// then fetches from that device into it; the set window returns the latch.
 //
 // Behaviour checked by the IP20 boot PROM's REX/VC1 power-on test:
 //   - register masks: function select 3 bits, DAC/clock/VC1 ports 8 bits,
@@ -124,6 +124,9 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
     var currentColorFixedPoint = [Int](repeating: 0, count: 3)
     /// Next bit of the z pattern and of the line stipple (0 = bit 31).
     var zPatternBitIndex = 0, lineStippleBitIndex = 0
+    /// Where a command without LSCONTINUE restarts the stipple: 0 after the
+    /// host loads a pattern, the saved position after an LSPATSAVE command.
+    var lineStippleRestartIndex = 0
     /// Column and row of the next pixel.
     var patternColumnX: Int {
         get { currentXFixedPoint >> 15 }
@@ -212,7 +215,15 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
         if offset >= pageOneSet && offset < pageOneSet + 0x80 || offset >= pageOneGo && offset < pageOneGo + 0x80 {
             let register = (offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet) & ~3
             let latchIndex = Int((register & 0x7f) >> 2)
-            if offset >= pageOneGo { configurationRegisterValues[latchIndex] = fetchFromConfigurationDevice(register: register) }
+            // A go-window read of a device port hands back what the latch
+            // holds and then fetches the next byte into it: the kernel's
+            // table readers issue one read to prime and take each later
+            // read as the byte before, the PROM reads the set window after.
+            let latched = configurationRegisterValues[latchIndex]
+            if offset >= pageOneGo {
+                configurationRegisterValues[latchIndex] = fetchFromConfigurationDevice(register: register)
+                if register == 0x54 || register == 0x58 || register == 0x60 { return UInt64(latched) }
+            }
             switch register {
             case 0x68: return UInt64(configurationRegisterValues[latchIndex] & ~0x1f00_1f01) // idle, FIFOs empty
             default: return UInt64(configurationRegisterValues[latchIndex])
@@ -311,6 +322,7 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
         case 0x38, 0x40, 0x48: colorFixedPoint[Int(register - 0x38) >> 3] = (word & 0xff) << 11
         case 0x3c, 0x44, 0x4c: colorFixedPoint[Int(register - 0x3c) >> 3] = word & 0x000f_ffff
         case 0x5c: backgroundColorIndex = UInt8(truncatingIfNeeded: word)
+        case 0x64, 0x68: lineStippleRestartIndex = 0
         case 0x84: xEnd = Int(word & 0xfff)
         case 0x88: yEnd = Int(word & 0xfff)
         default: break
@@ -424,7 +436,11 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
             case 6: return UInt32(videoControllerSystemControl)
             default:
                 let address = functionSelect == 2 ? videoControllerAddress & 0x7fff : videoControllerAddress
-                let byteValue = videoControllerElements[Int(functionSelect)][address]
+                // The kernel's display reader fetches AUXVIDEO_MAP (0x62)
+                // with the mode function selected: the control registers
+                // answer in the unused upper half of the mode address space.
+                let element = functionSelect == 1 && (0x60...0x62).contains(address) ? 0 : Int(functionSelect)
+                let byteValue = videoControllerElements[element][address]
                 videoControllerAddress = (videoControllerAddress + 1) & 0xffff
                 return UInt32(byteValue)
             }

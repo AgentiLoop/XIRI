@@ -339,7 +339,7 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
             dac(0, 0x82); dac(6, UInt64(bank << 4 | 15))
             dac(3, 9); select(graphics, 1)
             for component in [bank + 1, bank + 17, bank + 33] {
-                XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), UInt64(component))
+                XCTAssertEqual(graphics.fetchPort(goWindow + 0x58), UInt64(component))
             }
         }
         graphics.plot(0, 0, 9)
@@ -411,12 +411,12 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         }
         XCTAssertEqual(Array(graphics.colorMapControlRegisters[0x82...0x85]), [0x1f, 0x0a, 0, 0])
         select(graphics, 0)
-        XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), 0x86)
+        XCTAssertEqual(graphics.fetchPort(goWindow + 0x58), 0x86)
         select(graphics, 3)
         _ = graphics.writeRegister(offset: goWindow + 0x58, byteCount: 4, value: 0x82)
         select(graphics, 6)
         for value: UInt64 in [0x1f, 0x0a, 0, 0] {
-            XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), value)
+            XCTAssertEqual(graphics.fetchPort(goWindow + 0x58), value)
         }
     }
     func testOverlayPaletteTransfersWrapAndDoNotChangeFramebufferPalette() {
@@ -433,7 +433,7 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         XCTAssertEqual(graphics.palette, palette)
         dac(7, 0x2f); select(graphics, 5)
         for component: UInt64 in [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc] {
-            XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x58, byteCount: 4), component)
+            XCTAssertEqual(graphics.fetchPort(goWindow + 0x58), component)
         }
     }
 
@@ -479,7 +479,7 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         }
         vc(0x1000, 2, [])
         select(graphics, 2)
-        XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x60, byteCount: 4), 0xa0)
+        XCTAssertEqual(graphics.fetchPort(goWindow + 0x60), 0xa0)
         port(0x60, 6, 0x34)
         vc(0x22, 0, [0, 139, 0, 39]) // clip one column off the left edge
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff00ff00)

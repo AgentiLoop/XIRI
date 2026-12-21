@@ -28,7 +28,7 @@ usage: xiri [options]
   --mouse-at <n>=<dx>,<dy>[,<buttons>]  move the mouse (x right, y up) after n million instructions; buttons is any of l, m, r held down (repeatable)
   --control <file>       follow <file> for commands while running, one per line:
                          mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
-                         shot <file.png> | trace on|off | commands | quit
+                         shot <file.png> | trace on|off | faults on|off | commands | quit
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
                          the machine then runs no faster than a real 100 MHz Indigo
@@ -254,6 +254,16 @@ func runControlCommands() {
             scheduledScreenshots.append((0, argument))
         case "trace":
             machine.entryGraphics.tracesRegisterAccess = argument == "on"
+        case "faults":
+            // Report address and bus errors of user programs (the ones IRIX turns into SIGBUS or SIGSEGV).
+            machine.processor.exceptionObserver = argument != "on" ? nil : { processor, exception in
+                let code = exception.code.rawValue
+                guard (4...7).contains(code), processor.cp0Status & 0x1e == 0x10 else { return }
+                FileHandle.standardError.write(String(format: "user fault code %u PC 0x%08x BadVAddr 0x%08x ra 0x%08x sp 0x%08x\n",
+                    code, processor.currentInstructionAddress, exception.faultingVirtualAddress ?? 0,
+                    UInt32(truncatingIfNeeded: processor.readGeneralRegister(31)),
+                    UInt32(truncatingIfNeeded: processor.readGeneralRegister(29))).data(using: .utf8)!)
+            }
         case "commands":
             var report = ""
             for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {

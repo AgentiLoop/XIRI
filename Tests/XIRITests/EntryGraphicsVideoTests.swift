@@ -101,6 +101,44 @@ final class EntryGraphicsVideoTests: XCTestCase {
         XCTAssertEqual(chipRevision(), 2, "the revision is read-only")
     }
 
+    // MARK: Reading tables back
+
+    /// The kernel's display reader (light_read_displaymodes, _auxmapindex,
+    /// _bt_colormaps, used by scrsave) sets the address, issues one go-window
+    /// read to prime and then takes every further go-window read as the next
+    /// byte: a read returns the latch before fetching into it.
+    func testGoWindowReadsRunOneByteBehind() {
+        let graphics = LightEntryGraphics()
+        func goRead(_ register: UInt32) -> UInt32 {
+            UInt32(graphics.readRegister(offset: 0x003f_4f90 + register, byteCount: 4) ?? 0)
+        }
+        load(graphics, element: 1, address: 0, [0x03, 0x04, 0x03, 0x08, 0x03, 0x4d])
+        load(graphics, element: 0, address: 0x62, [0x31])
+        // light_read_displaymodes
+        configure(graphics, 0x5c, 5); configure(graphics, 0x60, 0)
+        configure(graphics, 0x5c, 4); configure(graphics, 0x60, 0)
+        configure(graphics, 0x5c, 1, go: false)
+        _ = goRead(0x60)
+        var modes = [UInt32]()
+        for _ in 0..<3 { let high = goRead(0x60), low = goRead(0x60); modes.append(high << 8 | low) }
+        XCTAssertEqual(modes, [0x0304, 0x0308, 0x034d])
+        // light_read_auxmapindex asks for address 0x62 with the mode function.
+        configure(graphics, 0x5c, 5); configure(graphics, 0x60, 0)
+        configure(graphics, 0x5c, 4); configure(graphics, 0x60, 0x62)
+        configure(graphics, 0x5c, 1, go: false)
+        _ = goRead(0x60)
+        XCTAssertEqual(goRead(0x60), 0x31)
+        // light_read_bt_colormaps: bank 1 through control register 0x82, read address 0.
+        graphics.palette[0x100] = 0x112233
+        graphics.palette[0x101] = 0x445566
+        configure(graphics, 0x5c, 0, go: false); configure(graphics, 0x58, 0x82)
+        configure(graphics, 0x5c, 6, go: false); configure(graphics, 0x58, 0x1f)
+        configure(graphics, 0x5c, 3, go: false); configure(graphics, 0x58, 0)
+        configure(graphics, 0x5c, 1, go: false)
+        _ = goRead(0x58)
+        XCTAssertEqual((0..<6).map { _ in goRead(0x58) }, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+    }
+
     // MARK: Display-ID tables
 
     /// The X server gives every line table five run slots and leaves the

@@ -45,6 +45,7 @@ import Foundation
 
 enum REXCommand {
     static let draw: UInt32 = 1
+    static let saveLineStipple: UInt32 = 2
     static let loadPixels: UInt32 = 3
     static let block: UInt32 = 1 << 3
     static let length32: UInt32 = 1 << 4
@@ -256,7 +257,7 @@ extension LightEntryGraphics {
             for component in 0..<3 { currentColorFixedPoint[component] = Int(colorFixedPoint[component]) }
         }
         if command & REXCommand.zContinue == 0 { zPatternBitIndex = 0 }
-        if command & REXCommand.lineStippleContinue == 0 { lineStippleBitIndex = 0 }
+        if command & REXCommand.lineStippleContinue == 0 { lineStippleBitIndex = lineStippleRestartIndex }
         switch command & 7 {
         case REXCommand.draw:
             noteExecutedCommand(command)
@@ -269,8 +270,16 @@ extension LightEntryGraphics {
         case REXCommand.loadPixels:
             noteExecutedCommand(command)
             drawSpans(command, loadsPixels: true)
-        default:
+        case REXCommand.saveLineStipple:
+            // "next <== working lspat regs": later commands restart the
+            // stipple from where it stands now.
+            noteExecutedCommand(command)
+            lineStippleRestartIndex = lineStippleBitIndex
+        case 0:
             break
+        default:
+            // Antialiased line and point opcodes (4-6) are not modelled.
+            noteExecutedCommand(command)
         }
     }
 

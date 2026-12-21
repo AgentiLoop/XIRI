@@ -54,7 +54,7 @@ public final class MIPSProcessor {
     public var programCounter: UInt32 = 0xbfc0_0000
     var nextProgramCounter: UInt32 = 0xbfc0_0004
     var nextInstructionIsInDelaySlot = false
-    var currentInstructionAddress: UInt32 = 0
+    public internal(set) var currentInstructionAddress: UInt32 = 0
     var currentInstructionIsInDelaySlot = false
     var loadLinkedBit = false
 
