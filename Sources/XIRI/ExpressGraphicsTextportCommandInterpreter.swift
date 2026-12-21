@@ -51,6 +51,8 @@ struct ExpressGraphicsTextportCommandInterpreter {
     private var commandBeingReceived: Command?
     private var receivedArguments = [Int32]()
 
+    var isWaitingForArguments: Bool { commandBeingReceived != nil }
+
     /// False when the word is not part of a documented command sequence or
     /// completes a command with arguments outside the documented limits.
     /// A rejected word draws nothing.

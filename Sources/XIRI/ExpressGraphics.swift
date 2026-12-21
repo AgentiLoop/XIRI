@@ -226,6 +226,50 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     private(set) var frameBuffer = ExpressGraphicsFrameBuffer()
     private(set) var textportCommandInterpreter = ExpressGraphicsTextportCommandInterpreter()
 
+    /// Requests of the IRIX kernel driver to the system's own microcode.
+    private(set) var kernelRequestInterpreter = ExpressGraphicsKernelRequestInterpreter()
+    private var microcodeAwaitsStartArgument = false
+    /// 0, 1 or 2 by board revision, as sent after the last unstall write.
+    private(set) var microcodeStartArgument: UInt32?
+
+    private func writeSharedMemoryWord(index: Int, value: UInt32) {
+        for byte in 0..<4 { sharedMemory[index * 4 + byte] = UInt8(truncatingIfNeeded: value >> UInt32(24 - 8 * byte)) }
+    }
+
+    private func receiveCommandFIFOWord(fifoWordIndex: UInt32, value: UInt32) -> Bool {
+        let isDataWord = ExpressGraphicsTextportCommandInterpreter.dataWordIndices.contains(fifoWordIndex)
+        let commandInProgress = textportCommandInterpreter.isWaitingForArguments
+            || kernelRequestInterpreter.isWaitingForArguments
+        if microcodeAwaitsStartArgument, !commandInProgress {
+            microcodeAwaitsStartArgument = false
+            if isDataWord {
+                // The kernel clears finish flag 2, sends this one argument
+                // and waits for the flag.
+                microcodeStartArgument = value
+                commandEngine.raiseFinishFlagTwo()
+                return true
+            }
+        }
+        if !textportCommandInterpreter.isWaitingForArguments {
+            switch kernelRequestInterpreter.receive(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
+            case .waitingForArguments:
+                return true
+            case .completed(let request):
+                if request == .switchRenderingContext {
+                    // The mailbox the kernel reads next: words of main and of
+                    // extended context state to save. None is kept here.
+                    writeSharedMemoryWord(index: 0x302, value: 0)
+                    writeSharedMemoryWord(index: 0x304, value: 0)
+                }
+                commandEngine.raiseFinishFlagTwo()
+                return true
+            case .notAKernelRequest:
+                break
+            }
+        }
+        return textportCommandInterpreter.receive(fifoWordIndex: fifoWordIndex, value: value, frameBuffer: &frameBuffer)
+    }
+
     private func commandFIFOWordIndex(offset: UInt32, byteCount: Int) -> UInt32? {
         guard byteCount == 4, offset >= 0x0004_0000, offset < 0x0006_0000, offset & 3 == 0 else { return nil }
         return (offset - 0x0004_0000) / 4
@@ -250,6 +294,10 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         for (command, count) in textportCommandInterpreter.completedCommandCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             summary += "\n  textport command \(command.rawValue) (\(command)) completed \(count) times"
         }
+        if let microcodeStartArgument { summary += "\n  microcode start argument \(microcodeStartArgument)" }
+        for (request, count) in kernelRequestInterpreter.completedRequestCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            summary += "\n  kernel request \(request.rawValue) (\(request)) completed \(count) times"
+        }
         var pixelCountsByColorIndex = [UInt32: Int]()
         for pixelWord in frameBuffer.pixelWords { pixelCountsByColorIndex[pixelWord & 0x00ff_ffff, default: 0] += 1 }
         for (pixelPlanes, count) in pixelCountsByColorIndex.sorted(by: { $0.value > $1.value }).prefix(8) {
@@ -263,9 +311,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         if let fifoWordIndex = commandFIFOWordIndex(offset: offset, byteCount: byteCount) {
             // Nothing takes commands until the microcode has been released.
             guard commandEngine.microcodeReleased else { return false }
-            return textportCommandInterpreter.receive(fifoWordIndex: fifoWordIndex,
-                                                      value: UInt32(truncatingIfNeeded: value),
-                                                      frameBuffer: &frameBuffer)
+            return receiveCommandFIFOWord(fifoWordIndex: fifoWordIndex, value: UInt32(truncatingIfNeeded: value))
         }
         if let (engine, word) = geometryEngineWindowWord(offset: offset, byteCount: byteCount) {
             commandEngine.geometryEngines.writeWindow(engine: engine, word: word,
@@ -273,7 +319,11 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             return true
         }
         if let registerOffset = commandEngineRegisterOffset(offset: offset, byteCount: byteCount) {
-            return commandEngine.writeRegister(offset: registerOffset, value: UInt32(truncatingIfNeeded: value))
+            let accepted = commandEngine.writeRegister(offset: registerOffset, value: UInt32(truncatingIfNeeded: value))
+            // A restarted microcode takes its start argument next, unless a
+            // command arrives first (the text console's initialize command).
+            if accepted, registerOffset == 0x78 { microcodeAwaitsStartArgument = true }
+            return accepted
         }
         if let (controller, port) = colorMappingControllerPort(offset: offset) {
             guard controller == 5 else {

@@ -881,10 +881,11 @@ final class ExpressGraphicsTests: XCTestCase {
         var faults = [PhysicalBusFault]()
         bus.busFaultObserver = { faults.append($0) }
         try bus.writeWord(0x1f06_a078, 0)
+        try sendCommand(bus, 401, [1])
         // An argument with no command; finish, line and unassigned word indices.
         try bus.writeWord(0x1f04_0000, 1)
         try bus.writeWord(0x1f04_077c, 1)
-        for fifoWordIndex: UInt32 in [1, 400, 403, 407, 410, 478, 480, 0x7fff] {
+        for fifoWordIndex: UInt32 in [1, 400, 403, 407, 410, 478, 485, 0x7fff] {
             try bus.writeWord(0x1f04_0000 + fifoWordIndex * 4, 1)
         }
         XCTAssertEqual(faults.count, 10)
@@ -908,6 +909,59 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertThrowsError(try bus.readWord(0x1f04_0000))
         XCTAssertEqual(faults.count, 16)
         XCTAssertEqual(graphics.textportCommandInterpreter.currentColorIndex, 4)
+    }
+
+    func testMicrocodeStartArgumentAndKernelRequestsRaiseFinishFlagTwo() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func finishFlagTwoIsSet() throws -> Bool { try bus.readWord(0x1f06_a040) & 2 != 0 }
+        // The kernel's start: program counter 0, unstall, clear the flag, one
+        // argument at the data word, then wait for the flag.
+        try bus.writeWord(0x1f06_a070, 0)
+        try bus.writeWord(0x1f06_a078, 0)
+        try bus.writeWord(0x1f06_a04c, 0)
+        XCTAssertFalse(try finishFlagTwoIsSet())
+        try bus.writeWord(0x1f04_077c, 1)
+        XCTAssertTrue(try finishFlagTwoIsSet())
+        XCTAssertEqual(graphics.microcodeStartArgument, 1)
+        // Only the first data word after a start is its argument.
+        try bus.writeWord(0x1f04_077c, 1)
+        XCTAssertEqual(faults.count, 1)
+        // Context switch: identifier, state and mode; the mailbox then says
+        // there is no context state to save.
+        try bus.writeWord(0x1f00_0c08, 0x1234)
+        try bus.writeWord(0x1f00_0c10, 0x5678)
+        try bus.writeWord(0x1f06_a04c, 0)
+        try bus.writeWord(0x1f04_07c0, 0x68)
+        try bus.writeWord(0x1f04_077c, 0)
+        XCTAssertFalse(try finishFlagTwoIsSet())
+        try bus.writeWord(0x1f04_077c, 2)
+        XCTAssertTrue(try finishFlagTwoIsSet())
+        XCTAssertEqual(graphics.kernelRequestInterpreter.currentContext?.identifier, 0x68)
+        XCTAssertEqual(graphics.kernelRequestInterpreter.currentContext?.state, 0)
+        XCTAssertEqual(graphics.kernelRequestInterpreter.currentContext?.mode, 2)
+        XCTAssertEqual(try bus.readWord(0x1f00_0c08), 0)
+        XCTAssertEqual(try bus.readWord(0x1f00_0c10), 0)
+        // The two one-word requests that follow a switch.
+        for requestAddress: UInt32 in [0x1f04_0780, 0x1f04_0798] {
+            try bus.writeWord(0x1f06_a04c, 0)
+            try bus.writeWord(requestAddress, 1)
+            XCTAssertTrue(try finishFlagTwoIsSet())
+        }
+        XCTAssertEqual(graphics.kernelRequestInterpreter.completedRequestCounts[.switchRenderingContext], 1)
+        XCTAssertEqual(faults.count, 1)
+        // A text console start (unstall, then the initialize command) takes
+        // no start argument and raises no flag.
+        try bus.writeWord(0x1f06_a04c, 0)
+        try bus.writeWord(0x1f06_a078, 0)
+        try sendCommand(bus, 401, [1])
+        try bus.writeWord(0x1f04_077c, 1)
+        XCTAssertEqual(faults.count, 2)
+        XCTAssertFalse(try finishFlagTwoIsSet())
+        XCTAssertEqual(graphics.microcodeStartArgument, 1)
+        XCTAssertTrue(graphics.frameBuffer.pixelWords.allSatisfy { $0 == 0 })
     }
 
     func testColorMapperDataReadsBackTheWayThePowerOnTestChecksIt() throws {
