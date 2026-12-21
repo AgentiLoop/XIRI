@@ -530,6 +530,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             patternRowY += patternRowStep
             patternColumnX = xStart
         }
+        // STOPONY is inclusive (NetBSD lightreg.h/light.c). For block
+        // continuation, model extra words past Y end as no-ops until restart.
+        if (commandRegister & 0x208) == 0x208 && (yEnd - patternRowY) * patternRowStep < 0 { return }
         let spanWidth = min(bitsPerWord, xEnd - patternColumnX + 1)
         guard spanWidth > 0 else { return }
         for column in 0..<spanWidth {
