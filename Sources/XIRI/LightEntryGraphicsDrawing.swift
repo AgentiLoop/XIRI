@@ -245,7 +245,18 @@ extension LightEntryGraphics {
 
     // MARK: Commands
 
-    func executeCommand() {
+    /// GIO byte enables accompany an aligned host word. In QUADMODE an
+    /// inactive lane advances the raster position without changing a pixel.
+    func writeDMAWord(_ value: UInt32, byteLaneMask: UInt8) -> Bool {
+        if tracesRegisterAccess {
+            FileHandle.standardError.write("lg1 DMA 0x\(String(value, radix: 16)) mask 0x\(String(byteLaneMask, radix: 16))\n".data(using: .utf8)!)
+        }
+        drawingRegisterValues[0x70 >> 2] = value
+        executeCommand(hostByteLaneMask: byteLaneMask)
+        return true
+    }
+
+    func executeCommand(hostByteLaneMask: UInt8 = 0xf) {
         let command = commandRegister
         frameBufferLock.lock()
         defer { frameBufferLock.unlock() }
@@ -264,7 +275,7 @@ extension LightEntryGraphics {
             if command & (REXCommand.block | REXCommand.quadMode | REXCommand.colorAuxiliary) == 0 {
                 drawLine(command)
             } else {
-                drawSpans(command, loadsPixels: false)
+                drawSpans(command, loadsPixels: false, hostByteLaneMask: hostByteLaneMask)
             }
             generation &+= 1
         case REXCommand.loadPixels:
@@ -353,7 +364,7 @@ extension LightEntryGraphics {
     }
 
     /// Spans, blocks, pattern words and host pixel transfers.
-    func drawSpans(_ command: UInt32, loadsPixels: Bool) {
+    func drawSpans(_ command: UInt32, loadsPixels: Bool, hostByteLaneMask: UInt8 = 0xf) {
         let pipeline = makePixelPipeline()
         let isBlock = command & REXCommand.block != 0
         let isQuad = command & REXCommand.quadMode != 0
@@ -425,7 +436,9 @@ extension LightEntryGraphics {
                 } else {
                     source = nextShadedColor(command, pipeline, x, y)
                 }
-                if draws { writePlanes(pipeline, x, y, usesBackground ? backgroundColorIndex : source) }
+                if draws && (!usesHostColor || !isQuad || hostByteLaneMask & (8 >> (count % 4)) != 0) {
+                    writePlanes(pipeline, x, y, usesBackground ? backgroundColorIndex : source)
+                }
             }
             count += 1
             x += xDirection
