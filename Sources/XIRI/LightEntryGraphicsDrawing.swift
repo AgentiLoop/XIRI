@@ -69,6 +69,7 @@ enum REXCommand {
     static let lineStippleOpaque: UInt32 = 1 << 22
     static let zOpaque: UInt32 = 1 << 23
     static let zContinue: UInt32 = 1 << 24
+    static let leftToRightPolygon: UInt32 = 1 << 25
 }
 
 extension LightEntryGraphics {
@@ -388,7 +389,11 @@ extension LightEntryGraphics {
         let usesLineStipple = !loadsPixels && command & REXCommand.enableLineStipple != 0
         let usesHostColor = command & REXCommand.colorAuxiliary != 0
         let copiesScreen = command & REXCommand.logicSource != 0
-        let xDirection = xStart <= xEnd ? 1 : -1
+        // LRQPOLY spans have ordered left/right edges. A subpixel polygon
+        // can have an integer left edge beyond the right edge: it is empty,
+        // not a request to draw backwards (__subtri_rgb in the IRIX GL).
+        let isPolygon = !loadsPixels && !isBlock && isQuad && command & REXCommand.leftToRightPolygon != 0
+        let xDirection = isPolygon || xStart <= xEnd ? 1 : -1
         let yDirection = yStart <= yEnd ? 1 : -1
         let move = drawingRegisterValues[0x34 >> 2]
         let moveX = Int(Int16(truncatingIfNeeded: move >> 16)), moveY = Int(Int16(truncatingIfNeeded: move))
