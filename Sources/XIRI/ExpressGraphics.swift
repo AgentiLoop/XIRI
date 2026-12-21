@@ -71,6 +71,9 @@ public final class ExpressGraphics: MemoryMappedDevice {
         if let (channel, port) = colorChannelPort(offset: offset, byteCount: byteCount) {
             return colorChannels[channel].read(port: port).map { UInt64($0) }
         }
+        if let port = videoTimingControllerPort(offset: offset) {
+            return videoTimingController.read(port: port, byteCount: byteCount)
+        }
         guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return nil }
         var value: UInt64 = 0
         for index in range { value = (value << 8) | UInt64(sharedMemory[index]) }
@@ -104,8 +107,19 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return (Int((offset - 0x0006_c0a0) >> 5), port)
     }
 
+    /// VC1 at 0x6c040: seven ports on word addresses.
+    private(set) var videoTimingController = ExpressGraphicsVideoTimingController()
+
+    private func videoTimingControllerPort(offset: UInt32) -> ExpressGraphicsVideoTimingController.Port? {
+        guard offset >= 0x0006_c040, offset < 0x0006_c060 else { return nil }
+        return ExpressGraphicsVideoTimingController.Port(rawValue: offset - 0x0006_c040)
+    }
+
     // Only documented values are accepted; anything else stays unsupported.
     private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if let port = videoTimingControllerPort(offset: offset) {
+            return videoTimingController.write(port: port, byteCount: byteCount, value: value)
+        }
         if let (channel, port) = colorChannelPort(offset: offset, byteCount: byteCount) {
             guard value <= 0xff else { return false }
             return colorChannels[channel].write(port: port, value: UInt8(value))

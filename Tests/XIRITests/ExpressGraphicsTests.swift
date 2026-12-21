@@ -273,6 +273,94 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(graphics.colorChannels[1].addressRegister, 0)
     }
 
+    func testVideoTimingControllerPortsMoveBytesAndSixteenBitDataWithAddressStepping() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func setAddress(_ address: UInt16) throws {
+            try bus.writeByte(0x1f06_c054, UInt8(address >> 8))
+            try bus.writeByte(0x1f06_c050, UInt8(address & 0xff))
+        }
+        // System control is a plain byte.
+        XCTAssertEqual(try bus.readByte(0x1f06_c058), 0)
+        try bus.writeByte(0x1f06_c058, 0x01)
+        XCTAssertEqual(graphics.videoTimingController.systemControl, 0x01)
+        try bus.writeWord(0x1f06_c058, 0x3c)
+        XCTAssertEqual(try bus.readByte(0x1f06_c058), 0x3c)
+        // Table memory: sixteen bits a transfer, high byte first, address + 2.
+        try setAddress(0x0800)
+        try bus.writeHalfword(0x1f06_c048, 0x2c64)
+        try bus.writeHalfword(0x1f06_c048, 0xcc07)
+        XCTAssertEqual(try bus.readByte(0x1f06_c054), 0x08)
+        XCTAssertEqual(try bus.readByte(0x1f06_c050), 0x04)
+        XCTAssertEqual(Array(graphics.videoTimingController.tableMemory[0x0800..<0x0804]), [0x2c, 0x64, 0xcc, 0x07])
+        try setAddress(0x0800)
+        XCTAssertEqual(try bus.readHalfword(0x1f06_c048), 0x2c64)
+        XCTAssertEqual(try bus.readWord(0x1f06_c048), 0xcc07)
+        // 32 KiB of table memory: the last word, then the address wraps into it again.
+        try setAddress(0x7ffe)
+        try bus.writeHalfword(0x1f06_c048, 0x1234)
+        try bus.writeHalfword(0x1f06_c048, 0x5678)
+        XCTAssertEqual(graphics.videoTimingController.addressPointer, 0x8002)
+        XCTAssertEqual(graphics.videoTimingController.sixteenBitTableMemoryWord(at: 0x7ffe), 0x1234)
+        XCTAssertEqual(graphics.videoTimingController.sixteenBitTableMemoryWord(at: 0), 0x5678)
+        // Internal registers: display-ID pointers, and the eleven- and
+        // twelve-bit cursor position registers keep only their own bits.
+        try setAddress(0x40)
+        try bus.writeHalfword(0x1f06_c040, 0x0b00)
+        try bus.writeHalfword(0x1f06_c040, 0x1300)
+        try bus.writeHalfword(0x1f06_c040, 0xff04)
+        XCTAssertEqual(graphics.videoTimingController.sixteenBitInternalRegister(at: 0x40), 0x0b00)
+        XCTAssertEqual(graphics.videoTimingController.sixteenBitInternalRegister(at: 0x42), 0x1300)
+        XCTAssertEqual(graphics.videoTimingController.sixteenBitInternalRegister(at: 0x44), 0xff04)
+        try setAddress(0x22)
+        try bus.writeHalfword(0x1f06_c040, 0xffff)
+        try bus.writeHalfword(0x1f06_c040, 0xffff)
+        try setAddress(0x22)
+        XCTAssertEqual(try bus.readHalfword(0x1f06_c040), 0x07ff)
+        XCTAssertEqual(try bus.readHalfword(0x1f06_c040), 0x0fff)
+        XCTAssertEqual(graphics.videoTimingController.addressPointer, 0x26)
+        // Revision probe: address 5, then the test register's low three bits.
+        try setAddress(5)
+        XCTAssertEqual(try bus.readByte(0x1f06_c04c) & 7, 2)
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    func testVideoTimingControllerRejectsUndocumentedAccesses() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        // Data ports are sixteen bits wide; byte ports are not halfword ports.
+        try bus.writeByte(0x1f06_c048, 0x12)
+        try bus.writeByte(0x1f06_c040, 0x12)
+        try bus.writeWord(0x1f06_c048, 0x1_0000)
+        try bus.writeHalfword(0x1f06_c058, 1)
+        try bus.writeHalfword(0x1f06_c050, 1)
+        try bus.writeWord(0x1f06_c054, 0x100)
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c048))
+        XCTAssertThrowsError(try bus.readHalfword(0x1f06_c058))
+        // The test register answers the revision probe only and is read-only.
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c04c))
+        try bus.writeByte(0x1f06_c04c, 0)
+        // Display-mode port and the unused word are not modelled.
+        try bus.writeByte(0x1f06_c044, 0)
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c044))
+        try bus.writeByte(0x1f06_c05c, 0)
+        XCTAssertThrowsError(try bus.readWord(0x1f06_c05c))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c041))
+        // Internal registers end at 0xff.
+        try bus.writeByte(0x1f06_c054, 0x01)
+        try bus.writeHalfword(0x1f06_c040, 0xffff)
+        XCTAssertThrowsError(try bus.readHalfword(0x1f06_c040))
+        XCTAssertEqual(faults.count, 17)
+        XCTAssertEqual(graphics.videoTimingController.addressPointer, 0x0100)
+        XCTAssertEqual(graphics.videoTimingController.systemControl, 0)
+        XCTAssertEqual(graphics.videoTimingController.internalRegisters, [UInt8](repeating: 0, count: 0x100))
+        XCTAssertEqual(graphics.videoTimingController.tableMemory, [UInt8](repeating: 0, count: 0x8000))
+    }
+
     func testHQ2MicrocodeUploadReadbackAndIsolation() throws {
         let graphics = ExpressGraphics()
         let bus = makeBus(graphics)
