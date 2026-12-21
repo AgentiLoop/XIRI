@@ -42,6 +42,117 @@ for (offset, expected): (Int, UInt32) in [(0x11f78, 0x94ae0000), (0x11fbc, 0xac2
     require(word(offset) == expected, "PROM does not match inspected uploader anchors")
 }
 
+// This recorder is intentionally NOT ExpressGraphics. It only observes the
+// setup prefix and cannot continue into upload, execution or rendering.
+final class SetupRecorder: MemoryMappedDevice {
+    var writes: [Access] = []
+    var unexpectedAccess = false
+    let rejectAt: Int?
+
+    init(rejectAt: Int?) { self.rejectAt = rejectAt }
+
+    func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+        unexpectedAccess = true
+        return nil
+    }
+
+    func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        guard byteCount == 4, writes.count < 16,
+              offset == 0x6a000 + UInt32(writes.count) * 4 else {
+            unexpectedAccess = true
+            return false
+        }
+        let accepted = writes.count != rejectAt
+        writes.append(Access(offset: offset, width: byteCount,
+                             value: UInt64(UInt32(truncatingIfNeeded: value)),
+                             write: true, handled: accepted))
+        return accepted
+    }
+}
+
+func replaySetup(_ name: String, values: [UInt32], rejectAt: Int? = nil,
+                 validHeader: Bool = true) throws {
+    require(values.count == 16, "setup needs exactly sixteen synthetic words")
+    let memory = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
+    memory.installBootPROMImage(image)
+    let recorder = SetupRecorder(rejectAt: rejectAt)
+    memory.attachDevice(recorder, physicalStart: 0x1f000000, length: 0x00400000,
+                        name: "setup trace only; no device effects")
+    let cpu = MIPSProcessor(physicalAddressSpace: memory)
+    cpu.cp0Status = 0
+    try memory.writeHalfword(0x08001000, validHeader ? 0x965e : 0)
+    for (i, value) in values.enumerated() {
+        try memory.writeWord(0x080010fc + UInt32(i) * 4, value)
+    }
+    cpu.writeGeneralRegister(4, 0xffffffffbf000000)
+    cpu.writeGeneralRegister(5, 0xffffffffa8001000)
+    cpu.writeGeneralRegister(29, 0xffffffffa8030000)
+    cpu.writeGeneralRegister(31, 0xffffffffa8020000)
+    cpu.jump(to: 0xbfc11f78)
+    var faultCount = 0
+    var faultPC: UInt32 = 0
+    memory.busFaultObserver = { _ in faultCount += 1 }
+    while cpu.programCounter != 0xbfc11fc0 && cpu.programCounter != 0xa8020000 &&
+          cpu.executedInstructionCount < 200 {
+        require((0xbfc11f78..<0xbfc11fc0).contains(cpu.programCounter), "setup escaped prefix")
+        let pc = cpu.programCounter
+        cpu.executeInstructions(1)
+        if faultCount != 0 {
+            faultPC = pc
+            break
+        }
+        require(cpu.cp0Cause == 0 && !recorder.unexpectedAccess, "unexpected setup access/exception")
+    }
+    let count = validHeader ? (rejectAt.map { $0 + 1 } ?? 16) : 0
+    let expected = (0..<count).map {
+        Access(offset: 0x6a000 + UInt32($0) * 4, width: 4, value: UInt64(values[$0]),
+               write: true, handled: $0 != rejectAt)
+    }
+    require(recorder.writes == expected, "\(name): setup order/data mismatch")
+    require(!recorder.unexpectedAccess && cpu.cp0Cause == 0, "\(name): unexpected access/exception")
+    require(cpu.readGeneralRegister(29) == 0xffffffffa8030000, "setup changed stack")
+    if validHeader && rejectAt != nil {
+        require(faultCount == 1 && faultPC == 0xbfc11fbc, "setup did not stop at rejected store")
+    } else {
+        require(faultCount == 0, "unexpected setup fault")
+        require(cpu.programCounter == (validHeader ? 0xbfc11fc0 : 0xa8020000),
+                "setup failed to reach boundary")
+        if !validHeader { require(cpu.readGeneralRegister(2) == 0, "invalid header returned success") }
+    }
+    // Independently send every requested write through the production bus.
+    // Reject all sixteen, preserve existing microcode and never fake readback.
+    let graphics = ExpressGraphics()
+    let productionBus = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
+    productionBus.attachDevice(graphics, physicalStart: 0x1f000000, length: 0x00400000,
+                               name: "unchanged production control rejection")
+    try productionBus.writeWord(0x1f060000, 0x89abcdef)
+    var rejected = 0
+    var observed = 0
+    productionBus.busFaultObserver = { _ in rejected += 1 }
+    graphics.registerAccessHandler = {
+        require(!$0.handled && $0.wasWrite && $0.byteCount == 4, "production accepted setup")
+        observed += 1
+    }
+    for (i, value) in values.enumerated() {
+        try productionBus.writeWord(0x1f06a000 + UInt32(i) * 4, value)
+    }
+    require(rejected == 16 && observed == 16, "missing production setup rejection")
+    graphics.registerAccessHandler = nil
+    for i: UInt32 in 0..<16 {
+        require(graphics.readRegister(offset: 0x6a000 + i * 4, byteCount: 4) == nil,
+                "production fabricated setup readback")
+    }
+    require(try productionBus.readWord(0x1f060000) == 0x89abcdef, "setup changed microcode")
+    print("PASS setup \(name): writes=\(count) instructions=\(cpu.executedInstructionCount); trace only")
+}
+
+let setupValues = (0..<16).map { UInt32(0x80000001) ^ (UInt32($0) &* 0x01020304) }
+try replaySetup("distinct-high-bit-words", values: setupValues)
+try replaySetup("zero-words", values: Array(repeating: 0, count: 16))
+try replaySetup("all-one-words", values: Array(repeating: .max, count: 16))
+try replaySetup("invalid-header", values: setupValues, validHeader: false)
+for i in 0..<16 { try replaySetup("reject-\(i)", values: setupValues, rejectAt: i) }
+
 func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
             fullEntry: Bool = false, validHeader: Bool = true,
             corruptReadback: Bool = false, expectedFault: UInt32? = nil) throws {
