@@ -103,6 +103,7 @@ public final class IndigoMachine {
         if configuration.hasEntryGraphics {
             physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.graphicsSlotAddress,
                                               length: LightEntryGraphics.graphicsSlotLength, name: "LG1")
+            entryGraphics.verticalRetraceHandler = { [interruptController] in interruptController.signalVerticalRetrace() }
         }
         memoryController.memoryBankConfigurationHandler = { [physicalAddressSpace] descriptors in
             physicalAddressSpace.configureMemoryBanks(descriptors: descriptors)
@@ -111,6 +112,7 @@ public final class IndigoMachine {
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        if configuration.hasEntryGraphics { timedDevices.append(entryGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.scsiInterruptLocalZeroBit, asserted: asserted)
         }

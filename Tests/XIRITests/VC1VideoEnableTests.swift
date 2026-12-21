@@ -67,7 +67,7 @@ final class VC1VideoEnableTests: XCTestCase {
         control(graphics, 0)
         _ = graphics.writeRegister(offset: 0x003f_0038, byteCount: 4, value: 7)
         _ = graphics.writeRegister(offset: 0x003f_0084, byteCount: 4, value: 1)
-        _ = graphics.writeRegister(offset: 0x003f_0800, byteCount: 4, value: 0x3000_0001)
+        _ = graphics.writeRegister(offset: 0x003f_0800, byteCount: 4, value: 0x3000_0121)
         XCTAssertEqual(Array(graphics.frameBuffer.prefix(3)), [7, 7, 0])
         XCTAssertTrue(graphics.renderTrueColorPixels().allSatisfy { $0 == 0xff000000 })
         control(graphics, 4)

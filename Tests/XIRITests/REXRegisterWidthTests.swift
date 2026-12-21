@@ -49,14 +49,20 @@ final class REXRegisterWidthTests: XCTestCase {
         for (index, entry) in registers.enumerated() {
             XCTAssertEqual(read(graphics, entry.0 + 0x800), UInt64(index + 1))
         }
+        // aux2 keeps bits 0-30: plane select 2 (overlay) survives, bit 31 does not.
         write(graphics, 0x4fa8, 0xc000_0000)
         XCTAssertEqual(read(graphics, 0x47a8), 0x4000_0000)
+        write(graphics, 0x78, 0xff)
         write(graphics, 0x38, 3)
         write(graphics, 0x800, 0x3000_0001)
         XCTAssertEqual(graphics.overlayBuffer[0], 3)
         XCTAssertEqual(graphics.frameBuffer[0], 0)
+        // With no plane set selected nothing is drawn.
         write(graphics, 0x47a8, 0x8000_0000)
         XCTAssertEqual(read(graphics, 0x4fa8), 0)
+        write(graphics, 0x800, 0x3000_0001)
+        XCTAssertEqual(graphics.frameBuffer[0], 0)
+        write(graphics, 0x47a8, 0x2000_0000)
         write(graphics, 0x800, 0x3000_0001)
         XCTAssertEqual(graphics.frameBuffer[0], 3)
         XCTAssertEqual(graphics.overlayBuffer[0], 3)

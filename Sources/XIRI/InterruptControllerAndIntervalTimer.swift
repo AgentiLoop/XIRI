@@ -8,6 +8,9 @@
 //   0x0b local 1 status   0x0f local 1 mask
 //   0x13 mappable status  0x17 map mask 0   0x1b map mask 1   0x1f map polarity
 //   0x23 timer clear      0x27 error status
+// On the IP20 bit 3 of register 0x1f gates the vertical retrace interrupt
+// (local 1 bit 7): the IRIX graphics drivers set it to arm the latch and
+// pulse it low to acknowledge a retrace.
 //   0x33/0x37/0x3b counters 0/1/2           0x3f 8254 control word
 // Local 0 drives processor interrupt pin 0 (Cause.IP2), local 1 pin 1 (IP3).
 // Counter 2 is clocked by a 1 MHz master clock and in turn clocks counters
@@ -104,6 +107,17 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
         updateProcessorInterruptLines()
     }
 
+    /// Local 1 bit 7: vertical retrace of the graphics board (GIO interrupt 2).
+    public static let verticalRetraceLocalOneBit: UInt8 = 0x80
+    static let verticalRetraceEnableBit: UInt8 = 0x08
+
+    /// The graphics board reached vertical blanking; latched while armed.
+    public func signalVerticalRetrace() {
+        guard mapPolarity & InterruptControllerAndIntervalTimer.verticalRetraceEnableBit != 0 else { return }
+        localOneStatus |= InterruptControllerAndIntervalTimer.verticalRetraceLocalOneBit
+        updateProcessorInterruptLines()
+    }
+
     public func updateProcessorInterruptLines() {
         processorInterruptLineSetter?(0, (localZeroStatus & localZeroMask) != 0)
         processorInterruptLineSetter?(1, (localOneStatus & localOneMask) != 0)
@@ -151,7 +165,11 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
         case 0x0f: localOneMask = byteValue
         case 0x17: mapMaskZero = byteValue
         case 0x1b: mapMaskOne = byteValue
-        case 0x1f: mapPolarity = byteValue
+        case 0x1f:
+            mapPolarity = byteValue
+            if byteValue & InterruptControllerAndIntervalTimer.verticalRetraceEnableBit == 0 {
+                localOneStatus &= ~InterruptControllerAndIntervalTimer.verticalRetraceLocalOneBit
+            }
         case 0x23:
             if (byteValue & 1) != 0 { timerZeroInterruptPending = false }
             if (byteValue & 2) != 0 { timerOneInterruptPending = false }
