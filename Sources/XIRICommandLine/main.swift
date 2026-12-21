@@ -24,6 +24,11 @@ usage: xiri [options]
   --stop-on-exception <code>  stop at the first exception with this cause code taken outside the PROM (e.g. 2 = TLB load miss), printing the last instructions
   --dump-state          print CPU, interrupt, and timer state when the run stops
   --screenshot <file.png>  save the Entry graphics screen when the run stops
+  --screenshot-at <n>=<file.png>  save the screen after n million instructions (repeatable)
+  --mouse-at <n>=<dx>,<dy>[,<buttons>]  move the mouse (x right, y up) after n million instructions; buttons is any of l, m, r held down (repeatable)
+  --control <file>       follow <file> for commands while running, one per line:
+                         mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
+                         shot <file.png> | trace on|off | commands | quit
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard)
   --no-graphics          remove the Entry graphics board
@@ -41,6 +46,14 @@ var dumpsState = false
 var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
+var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
+var scheduledMouseMovements: [(atInstruction: UInt64, deltaX: Int, deltaY: Int, buttons: String)] = []
+var pendingMouseDeltaX = 0, pendingMouseDeltaY = 0, pendingMouseButtons = ""
+var controlFilePath: String?
+var controlFileOffset: UInt64 = 0
+var controlFileRemainder = ""
+var controlCommands = [String]()
+var controlWaitUntilInstructionCount: UInt64 = 0
 var triggeredInputs: [(trigger: String, text: String)] = []
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
@@ -91,6 +104,21 @@ while !commandLineArguments.isEmpty {
             FileHandle.standardError.write("xiri: --keyboard-at expects <millions>=<text>\n".data(using: .utf8)!); exit(2)
         }
         scheduledKeyboardText.append((millions * 1_000_000, String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
+    case "--screenshot-at":
+        let rule = nextValue()
+        guard let separator = rule.firstIndex(of: "="), let millions = UInt64(rule[..<separator]) else {
+            FileHandle.standardError.write("xiri: --screenshot-at expects <millions>=<file.png>\n".data(using: .utf8)!); exit(2)
+        }
+        scheduledScreenshots.append((millions * 1_000_000, String(rule[rule.index(after: separator)...])))
+    case "--mouse-at":
+        let rule = nextValue()
+        let fields = rule.split(separator: "=", maxSplits: 1).map(String.init)
+        let values = fields.count == 2 ? fields[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init) : []
+        guard values.count >= 2, let millions = UInt64(fields[0]), let deltaX = Int(values[0]), let deltaY = Int(values[1]) else {
+            FileHandle.standardError.write("xiri: --mouse-at expects <millions>=<dx>,<dy>[,<buttons>]\n".data(using: .utf8)!); exit(2)
+        }
+        scheduledMouseMovements.append((millions * 1_000_000, deltaX, deltaY, values.count > 2 ? values[2] : ""))
+    case "--control": controlFilePath = nextValue()
     case "--video":
         configuration.environmentVariables.removeAll { $0.name == "ConsoleOut" || $0.name == "ConsoleIn" }
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
@@ -184,15 +212,96 @@ if let text = scriptedInput {
     inputThread.start()
 }
 
+/// Reads the lines appended to the control file since the last look.
+func readControlFile() {
+    guard let path = controlFilePath, let handle = FileHandle(forReadingAtPath: path) else { return }
+    defer { try? handle.close() }
+    guard (try? handle.seek(toOffset: controlFileOffset)) != nil, let data = try? handle.readToEnd(), !data.isEmpty else { return }
+    controlFileOffset += UInt64(data.count)
+    controlFileRemainder += String(decoding: data, as: UTF8.self)
+    while let lineEnd = controlFileRemainder.firstIndex(of: "\n") {
+        controlCommands.append(String(controlFileRemainder[..<lineEnd]))
+        controlFileRemainder.removeSubrange(...lineEnd)
+    }
+}
+
+/// Runs queued control commands in order; a mouse movement or a wait holds
+/// back the commands after it until it is over.
+func runControlCommands() {
+    while !controlCommands.isEmpty {
+        guard pendingMouseDeltaX == 0 && pendingMouseDeltaY == 0 && scheduledMouseMovements.isEmpty,
+              machine.processor.executedInstructionCount >= controlWaitUntilInstructionCount else { return }
+        let line = controlCommands.removeFirst()
+        let fields = line.split(separator: " ", maxSplits: 1).map(String.init)
+        guard let command = fields.first else { continue }
+        let argument = fields.count > 1 ? fields[1] : ""
+        switch command {
+        case "mouse":
+            let values = argument.split(separator: " ").map(String.init)
+            guard values.count >= 2, let deltaX = Int(values[0]), let deltaY = Int(values[1]) else { continue }
+            scheduledMouseMovements.append((0, deltaX, deltaY, values.count > 2 ? values[2] : ""))
+        case "wait":
+            controlWaitUntilInstructionCount = machine.processor.executedInstructionCount + (UInt64(argument) ?? 0) * 1_000_000
+        case "type":
+            scheduledKeyboardText.append((0, argument.replacingOccurrences(of: "\\n", with: "\r")))
+        case "serial":
+            machine.consoleSerialChannel.enqueueHostInput(Array(argument.replacingOccurrences(of: "\\n", with: "\r").utf8))
+        case "shot":
+            scheduledScreenshots.append((0, argument))
+        case "trace":
+            machine.entryGraphics.tracesRegisterAccess = argument == "on"
+        case "commands":
+            var report = ""
+            for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {
+                report += String(format: "  REX command %08x executed %d times\n", command, count)
+            }
+            FileHandle.standardError.write(report.data(using: .utf8)!)
+        case "quit":
+            machine.requestStop(reason: "quit from the control file")
+        default:
+            FileHandle.standardError.write("xiri: unknown control command \(command)\n".data(using: .utf8)!)
+        }
+    }
+}
+
 func runEmulationAndReport() {
     let startTime = Date()
     var executedSoFar: UInt64 = 0
     while executedSoFar < instructionLimit {
         let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
         let stillRunning = machine.run(instructionCount: chunk)
+        if controlFilePath != nil {
+            if (executedSoFar / chunk) % 20 == 0 { readControlFile() }
+            runControlCommands()
+        }
         while let next = scheduledKeyboardText.first, machine.processor.executedInstructionCount >= next.atInstruction {
             for character in next.text.utf8 { machine.keyboard.typeCharacter(character) }
             scheduledKeyboardText.removeFirst()
+        }
+        // Mouse movements go out a couple of pixels per 10 ms so that the X
+        // server's pointer acceleration leaves the distance alone.
+        if pendingMouseDeltaX == 0 && pendingMouseDeltaY == 0, let next = scheduledMouseMovements.first,
+           machine.processor.executedInstructionCount >= next.atInstruction {
+            pendingMouseDeltaX = next.deltaX; pendingMouseDeltaY = next.deltaY; pendingMouseButtons = next.buttons
+            scheduledMouseMovements.removeFirst()
+            if pendingMouseDeltaX == 0 && pendingMouseDeltaY == 0 {
+                machine.keyboardMouseSerialController.channelB.enqueueMouseMovement(
+                    deltaX: 0, deltaY: 0, left: pendingMouseButtons.contains("l"),
+                    middle: pendingMouseButtons.contains("m"), right: pendingMouseButtons.contains("r"))
+            }
+        }
+        if pendingMouseDeltaX != 0 || pendingMouseDeltaY != 0 {
+            let stepX = max(-2, min(2, pendingMouseDeltaX)), stepY = max(-2, min(2, pendingMouseDeltaY))
+            pendingMouseDeltaX -= stepX; pendingMouseDeltaY -= stepY
+            machine.keyboardMouseSerialController.channelB.enqueueMouseMovement(
+                deltaX: stepX, deltaY: stepY, left: pendingMouseButtons.contains("l"),
+                middle: pendingMouseButtons.contains("m"), right: pendingMouseButtons.contains("r"))
+        }
+        while let next = scheduledScreenshots.first, machine.processor.executedInstructionCount >= next.atInstruction {
+            if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: next.path) {
+                FileHandle.standardError.write("xiri: could not write \(next.path)\n".data(using: .utf8)!)
+            }
+            scheduledScreenshots.removeFirst()
         }
         executedSoFar += chunk
         flushConsoleOutput()
@@ -219,6 +328,9 @@ func runEmulationAndReport() {
             report += String(format: "  TLB%02d hi=%016llx lo0=%016llx lo1=%016llx mask=%08x global=%d\n",
                              index, entry.virtualPageNumberPairAndAddressSpace, entry.evenPageEntryLow,
                              entry.oddPageEntryLow, entry.pageMask, entry.isGlobal ? 1 : 0)
+        }
+        for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {
+            report += String(format: "  REX command %08x executed %d times\n", command, count)
         }
         FileHandle.standardError.write(report.data(using: .utf8)!)
     }
