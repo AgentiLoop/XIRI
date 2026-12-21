@@ -24,6 +24,10 @@ extension LightEntryGraphics {
         let displayTable = Int(registers[0x40]) << 8 | Int(registers[0x41])
         let displayTableEnd = Int(registers[0x42]) << 8 | Int(registers[0x43])
         var pixels = [UInt32](repeating: 0xff00_0000, count: frameBufferStorage.count)
+        // The Bt479 pixel mask gates the low eight address bits of every
+        // lookup; the X server blanks the screen by clearing it.
+        let pixelMask = Int(colorMapPixelMask)
+        func lookUp(_ address: Int) -> UInt32 { 0xff00_0000 | paletteStorage[(address & 0x300) | (address & pixelMask)] }
         // NetBSD sgimips/gio/lightreg.h: VC1 system-control bit 2 enables video.
         guard videoControllerSystemControl & 0x04 != 0 else { return pixels }
         for y in 0..<Self.screenHeight {
@@ -46,15 +50,20 @@ extension LightEntryGraphics {
                     mode = Int(modes[modeAddress]) << 8 | Int(modes[modeAddress + 1])
                     entry += 1
                 }
-                // VC1 indexed modes supply the two high address bits to LUT1.
+                // Display mode, low byte: bits 2-3 are the two high colour
+                // map address bits. Bit 0 selects four-bit pixels (double
+                // buffering): bit 1 then picks the high or low nibble and
+                // bits 4-7 are the middle of the address. The IRIX kernel's
+                // retrace handler swaps buffers by toggling bit 1.
                 let bank = (mode >> 2) & 3
-                let index = Int(frameBufferStorage[y * Self.screenWidth + x] & colorMapPixelMask)
-                pixels[y * Self.screenWidth + x] = 0xff00_0000 | paletteStorage[bank * 256 + index]
+                var index = Int(frameBufferStorage[y * Self.screenWidth + x])
+                if mode & 1 != 0 { index = (mode & 0xf0) | (mode & 2 != 0 ? index >> 4 : index & 0x0f) }
+                pixels[y * Self.screenWidth + x] = lookUp(bank * 256 + index)
                 let overlay = Int(overlayBuffer[y * Self.screenWidth + x])
                 if overlay != 0 {
                     // Captured AUXVIDEO_MAP=0x31 selects menu entries 0x311...0x313.
                     let base = (Int(registers[0x62]) << 4) & 0x3ff
-                    pixels[y * Self.screenWidth + x] = 0xff00_0000 | paletteStorage[base + overlay]
+                    pixels[y * Self.screenWidth + x] = lookUp(base + overlay)
                 }
             }
         }
@@ -70,9 +79,9 @@ extension LightEntryGraphics {
                 let shift = 7 - column % 8
                 let low = (ram[address & 0x7fff] >> shift) & 1
                 let high = (ram[(address + 128) & 0x7fff] >> shift) & 1
-                let index = Int((low | high << 1) & colorMapControlRegisters[0x82])
+                let index = Int(low | high << 1)
                 if index != 0 {
-                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | paletteStorage[cursorPaletteBase + index]
+                    pixels[(top + row) * Self.screenWidth + left + column] = lookUp(cursorPaletteBase + index)
                 }
             }
         }

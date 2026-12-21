@@ -466,10 +466,13 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         XCTAssertEqual(moved[start], 0xff000000)
         XCTAssertEqual(moved[start + 1], 0xffff0000)
         XCTAssertEqual(graphics.frameBuffer, original)
-        port(0x58, 0, 0x82); port(0x58, 6, 2)
+        // The pixel read mask gates the cursor's colour map address too.
+        port(0x58, 2, 0)
         let masked = graphics.renderTrueColorPixels()
         XCTAssertEqual(masked[start + 1], 0xff000000)
-        XCTAssertEqual(masked[start + 3], 0xff00ff00)
+        XCTAssertEqual(masked[start + 3], 0xff000000)
+        port(0x58, 2, 0xff)
+        XCTAssertEqual(graphics.renderTrueColorPixels()[start + 1], 0xffff0000)
         for control: UInt64 in [0, 0x10, 0x20] {
             port(0x60, 6, control)
             XCTAssertEqual(graphics.renderTrueColorPixels()[start + 2], 0xff000000)

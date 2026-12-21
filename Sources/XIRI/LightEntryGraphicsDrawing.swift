@@ -27,6 +27,11 @@
 //     coordinates; the registers keep 10 bits, so the 0x800 bias the X
 //     server adds (the same bias xywin carries) falls away.
 //   - LDPIXEL fetches pixels into rwaux1 the same way.
+//   - IRIS GL (libgl.so for the LG1) draws polygons as SHADE spans: the
+//     colour registers step by the slope registers every pixel. RGBMODECMD
+//     packs red, green and blue into the pixel, DITHER applies a 4 x 4
+//     ordered dither. With aux1 DOUBLEBUF the eight planes are two four-bit
+//     buffers; the VC1 display mode picks the one shown.
 //   - Commands without BLOCK and QUADMODE step one pixel at a time along the
 //     major axis (x with XMAJOR, else y) and add minorslope to the other;
 //     without the matching STOPON flag each go draws a single pixel. The
@@ -80,6 +85,15 @@ extension LightEntryGraphics {
         var offsetX: Int, offsetY: Int
         var masks: [ScreenMask]
         var colorCompareFlags: UInt32
+        /// aux1 DOUBLEBUF: the eight pixel planes hold two four-bit buffers,
+        /// buffer 0 in the low and buffer 1 in the high nibble. DBLDST0 and
+        /// DBLDST1 choose the buffers drawn, DBLSRC the one read.
+        var isDoubleBuffered: Bool
+        var drawsBufferZero: Bool, drawsBufferOne: Bool
+        var readsBufferOne: Bool
+        /// aux1 DITHERRANGE: RGB pixels are 1 red, 2 green and 1 blue bit
+        /// instead of 3-2-3.
+        var usesFourBitColor: Bool
     }
 
     var auxiliaryTwo: UInt32 { configurationRegisterValues[0x18 >> 2] }
@@ -105,10 +119,15 @@ extension LightEntryGraphics {
                                         clipIdentifierSet: UInt8((aux2 >> UInt32(8 + 4 * index)) & 0xf)))
             }
         }
-        return PixelPipeline(planes: Int((aux2 >> 29) & 3), logicOperation: commandRegister >> 28,
+        let aux1 = drawingRegisterValues[1]
+        let planes = Int((aux2 >> 29) & 3)
+        return PixelPipeline(planes: planes, logicOperation: commandRegister >> 28,
                              writeMask: UInt8(truncatingIfNeeded: drawingRegisterValues[0x78 >> 2]),
                              offsetX: Int(window >> 16) - 0x800, offsetY: Int(window & 0xffff) - 0x800, masks: masks,
-                             colorCompareFlags: commandRegister & REXCommand.colorCompare != 0 ? (drawingRegisterValues[1] >> 6) & 7 : 0)
+                             colorCompareFlags: commandRegister & REXCommand.colorCompare != 0 ? (aux1 >> 6) & 7 : 0,
+                             isDoubleBuffered: planes == 1 && aux1 & 0x20 != 0,
+                             drawsBufferZero: aux1 & 0x04 != 0, drawsBufferOne: aux1 & 0x08 != 0,
+                             readsBufferOne: aux1 & 0x10 != 0, usesFourBitColor: aux1 & 0x200 != 0)
     }
 
     static func applyLogicOperation(_ operation: UInt32, source: UInt8, destination: UInt8) -> UInt8 {
@@ -159,7 +178,9 @@ extension LightEntryGraphics {
         guard screenX >= 0 && screenX < LightEntryGraphics.screenWidth && screenY >= 0 && screenY < LightEntryGraphics.screenHeight else { return 0 }
         let index = screenY * LightEntryGraphics.screenWidth + screenX
         switch pipeline.planes {
-        case 1: return frameBufferStorage[index]
+        case 1:
+            guard pipeline.isDoubleBuffered else { return frameBufferStorage[index] }
+            return pipeline.readsBufferOne ? frameBufferStorage[index] >> 4 : frameBufferStorage[index] & 0x0f
         case 2: return overlayBuffer[index]
         case 3: return clipIdentifierBuffer[index]
         default: return 0
@@ -179,6 +200,22 @@ extension LightEntryGraphics {
                 if inside == mask.drawsInside && mask.clipIdentifierSet & clipIdentifierBit != 0 { passes = true; break }
             }
             guard passes else { return }
+        }
+        if pipeline.isDoubleBuffered {
+            var pixel = frameBufferStorage[index]
+            let mask = pipeline.writeMask & 0x0f
+            if pipeline.drawsBufferZero {
+                let destination = pixel & 0x0f
+                let combined = LightEntryGraphics.applyLogicOperation(pipeline.logicOperation, source: source & 0x0f, destination: destination)
+                pixel = (pixel & 0xf0) | (destination & ~mask) | (combined & mask)
+            }
+            if pipeline.drawsBufferOne {
+                let destination = pixel >> 4
+                let combined = LightEntryGraphics.applyLogicOperation(pipeline.logicOperation, source: source & 0x0f, destination: destination)
+                pixel = (pixel & 0x0f) | ((destination & ~mask) | (combined & mask)) << 4
+            }
+            frameBufferStorage[index] = pixel
+            return
         }
         let destination: UInt8
         switch pipeline.planes {
@@ -250,16 +287,45 @@ extension LightEntryGraphics {
         return (pattern >> UInt32(31 - (lineStippleBitIndex / repeatFactor) % length)) & 1 != 0
     }
 
-    /// The colour the shader produces for the next pixel, then steps it.
+    /// Ordered dither thresholds in sixteenths, indexed by screen y and x.
+    static let ditherMatrix: [Int] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+    /// Reduces a 9.11 colour component (clamped to 0...255) to `levels`
+    /// steps; `threshold` is the dither matrix entry or -1 for truncation.
     @inline(__always)
-    func nextShadedColor(_ command: UInt32) -> UInt8 {
+    static func quantize(_ component: Int, levels: Int, threshold: Int) -> Int {
+        let clamped = max(0, min(255 << 11 | 0x7ff, component))
+        // value * (levels - 1) / 255 with 11 fraction bits.
+        let scaled = clamped * (levels - 1) / 255
+        guard threshold >= 0 else { return min(levels - 1, (scaled + 0x400) >> 11) }
+        return min(levels - 1, (scaled + (threshold << 7) + 0x40) >> 11)
+    }
+
+    /// The colour the shader produces for the pixel at this screen position,
+    /// then steps it. IRIS GL writes the colour registers as floats biased
+    /// so that the mantissa is the 9.11 fixed-point value; red doubles as
+    /// the colour index. In RGB mode the pixel is packed the way the GL's
+    /// colour maps expect: red in bits 5-7, blue in 3-4, green in 0-2, or
+    /// red in bit 3, green in 1-2 and blue in bit 0 for four-bit pixels.
+    @inline(__always)
+    func nextShadedColor(_ command: UInt32, _ pipeline: PixelPipeline, _ x: Int, _ y: Int) -> UInt8 {
         let color: UInt8
+        let dithers = command & REXCommand.dither != 0
+        let threshold = dithers ? LightEntryGraphics.ditherMatrix[((y + pipeline.offsetY) & 3) << 2 | ((x + pipeline.offsetX) & 3)] : -1
         if command & REXCommand.rgbMode != 0 {
-            // Three bits of red and green, two of blue, red in the low bits.
-            let red = (currentColorFixedPoint[0] >> 16) & 7
-            let green = (currentColorFixedPoint[1] >> 16) & 7
-            let blue = (currentColorFixedPoint[2] >> 17) & 3
-            color = UInt8(red | green << 3 | blue << 6)
+            let red = currentColorFixedPoint[0], green = currentColorFixedPoint[1], blue = currentColorFixedPoint[2]
+            if pipeline.usesFourBitColor {
+                color = UInt8(LightEntryGraphics.quantize(red, levels: 2, threshold: threshold) << 3
+                    | LightEntryGraphics.quantize(green, levels: 4, threshold: threshold) << 1
+                    | LightEntryGraphics.quantize(blue, levels: 2, threshold: threshold))
+            } else {
+                color = UInt8(LightEntryGraphics.quantize(red, levels: 8, threshold: threshold) << 5
+                    | LightEntryGraphics.quantize(blue, levels: 4, threshold: threshold) << 3
+                    | LightEntryGraphics.quantize(green, levels: 8, threshold: threshold))
+            }
+        } else if dithers {
+            // A colour index with a fraction dithers between neighbours.
+            color = UInt8(truncatingIfNeeded: (max(0, currentColorFixedPoint[0]) + (threshold << 7) + 0x40) >> 11)
         } else {
             color = UInt8(truncatingIfNeeded: currentColorFixedPoint[0] >> 11)
         }
@@ -334,7 +400,7 @@ extension LightEntryGraphics {
                 } else if copiesScreen {
                     source = readPlanes(pipeline, x + moveX, y + moveY)
                 } else {
-                    source = nextShadedColor(command)
+                    source = nextShadedColor(command, pipeline, x, y)
                 }
                 if draws { writePlanes(pipeline, x, y, usesBackground ? backgroundColorIndex : source) }
             }
@@ -380,9 +446,9 @@ extension LightEntryGraphics {
                 // it is, so the next segment of a polyline starts on it.
                 if advancesStippleOnLastPixel || remaining > 1 { lineStippleBitIndex += 1 }
             }
-            let source = nextShadedColor(command)
+            let x = isXMajor ? major : minor >> 15, y = isXMajor ? minor >> 15 : major
+            let source = nextShadedColor(command, pipeline, x, y)
             if draws {
-                let x = isXMajor ? major : minor >> 15, y = isXMajor ? minor >> 15 : major
                 writePlanes(pipeline, x, y, usesBackground ? backgroundColorIndex : source)
             }
             major += majorDirection

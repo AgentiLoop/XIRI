@@ -30,7 +30,9 @@ usage: xiri [options]
                          mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
                          shot <file.png> | trace on|off | commands | quit
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
-  --window               show the graphics screen in a window (keys go to the SGI keyboard)
+  --window               show the graphics screen in a window (keys go to the SGI keyboard);
+                         the machine then runs no faster than a real 100 MHz Indigo
+  --full-speed           with --window, run as fast as the host allows
   --no-graphics          remove the Entry graphics board
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
@@ -45,6 +47,7 @@ var stopExceptionCode: UInt32?
 var dumpsState = false
 var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
+var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
 var scheduledMouseMovements: [(atInstruction: UInt64, deltaX: Int, deltaY: Int, buttons: String)] = []
@@ -124,6 +127,7 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
         configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
     case "--window": showsWindow = true
+    case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
@@ -267,6 +271,7 @@ func runControlCommands() {
 func runEmulationAndReport() {
     let startTime = Date()
     var executedSoFar: UInt64 = 0
+    var pacingSlack = 0.0
     while executedSoFar < instructionLimit {
         let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
         let stillRunning = machine.run(instructionCount: chunk)
@@ -306,6 +311,14 @@ func runEmulationAndReport() {
         executedSoFar += chunk
         flushConsoleOutput()
         if !stillRunning { break }
+        if showsWindow && !runsAtFullSpeed {
+            // Keep guest time from running ahead of the wall clock, or the
+            // guest's clocks, key repeat and screen saver all run fast.
+            let emulatedSeconds = Double(executedSoFar) / Double(EmulatedTimeBase.processorClockHertz)
+            let ahead = emulatedSeconds - Date().timeIntervalSince(startTime) - pacingSlack
+            if ahead > 0.002 { Thread.sleep(forTimeInterval: min(ahead, 0.05)) }
+            else if ahead < -0.5 { pacingSlack += ahead }   // fell behind: do not try to catch up
+        }
     }
     flushConsoleOutput()
     if dumpsState {

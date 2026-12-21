@@ -150,9 +150,10 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
     var colorMapPixelMask: UInt8 = 0xff
     var colorMapControlRegisters = [UInt8](repeating: 0, count: 256)
     var overlayPalette = [UInt32](repeating: 0, count: 16)
-    /// Board revision 1, monitor type 0, bit 6 set: no video option board
-    /// (the PROM stores "video installed" when bit 6 is clear).
-    static let boardRevisionAndOptions: UInt32 = 0x41
+    /// Board revision 1 in bits 0-2 (gfxinfo's "P1 LG1 board", the one with
+    /// a Bt479), monitor type 2 in bits 3-5 (16 inch), bit 6 set: no video
+    /// option board (the PROM stores "video installed" when it is clear).
+    static let boardRevisionAndOptions: UInt32 = 0x51
     /// VC1 test register 5; system software subtracts one from the low 3 bits.
     static let videoControllerChipRevision: UInt8 = 2
 
