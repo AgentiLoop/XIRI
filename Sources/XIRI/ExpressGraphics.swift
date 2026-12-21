@@ -74,6 +74,10 @@ public final class ExpressGraphics: MemoryMappedDevice {
         if let port = videoTimingControllerPort(offset: offset) {
             return videoTimingController.read(port: port, byteCount: byteCount)
         }
+        if let (controller, port) = colorMappingControllerPort(offset: offset) {
+            // The broadcast window is write-only here.
+            return controller < 5 ? colorMappingControllers[controller].read(port: port, byteCount: byteCount) : nil
+        }
         guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return nil }
         var value: UInt64 = 0
         for index in range { value = (value << 8) | UInt64(sharedMemory[index]) }
@@ -115,8 +119,32 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return ExpressGraphicsVideoTimingController.Port(rawValue: offset - 0x0006_c040)
     }
 
+    /// Five XMAP5 colour mappers at 0x6c100...0x6c180, 0x20 apart. Writes to
+    /// the sixth window at 0x6c1a0 reach all five.
+    private(set) var colorMappingControllers =
+        [ExpressGraphicsColorMappingController](repeating: .init(), count: 5)
+
+    private func colorMappingControllerPort(offset: UInt32)
+        -> (controller: Int, port: ExpressGraphicsColorMappingController.Port)? {
+        guard offset >= 0x0006_c100, offset < 0x0006_c1c0,
+              let port = ExpressGraphicsColorMappingController.Port(rawValue: (offset - 0x0006_c100) & 0x1f)
+        else { return nil }
+        return (Int((offset - 0x0006_c100) >> 5), port)
+    }
+
     // Only documented values are accepted; anything else stays unsupported.
     private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if let (controller, port) = colorMappingControllerPort(offset: offset) {
+            guard controller == 5 else {
+                return colorMappingControllers[controller].write(port: port, byteCount: byteCount, value: value)
+            }
+            var everyControllerAccepted = true
+            for index in colorMappingControllers.indices
+            where !colorMappingControllers[index].write(port: port, byteCount: byteCount, value: value) {
+                everyControllerAccepted = false
+            }
+            return everyControllerAccepted
+        }
         if let port = videoTimingControllerPort(offset: offset) {
             return videoTimingController.write(port: port, byteCount: byteCount, value: value)
         }

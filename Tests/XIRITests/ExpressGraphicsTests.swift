@@ -361,6 +361,101 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(graphics.videoTimingController.tableMemory, [UInt8](repeating: 0, count: 0x8000))
     }
 
+    func testColorMappingControllersTakeBroadcastAndIndividualWrites() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func setAddress(_ address: UInt16, window: UInt32 = 0x1f06_c1a0) throws {
+            try bus.writeByte(window + 0x10, UInt8(address & 0xff))
+            try bus.writeByte(window + 0x14, UInt8(address >> 8))
+        }
+        // The sequence the -005 PROM sends: mode word for display ID 0, then
+        // blackout colour, popup page and cursor page.
+        try setAddress(0)
+        try bus.writeWord(0x1f06_c1a4, 0x8200_0000)
+        try setAddress(0)
+        for value: UInt8 in [0, 0, 0, 0x0e, 0] { try bus.writeByte(0x1f06_c1a0, value) }
+        // Colour table: three bytes an entry, or one packed word.
+        try setAddress(0x1ffe)
+        for component: UInt8 in [0x11, 0x22, 0x33] { try bus.writeByte(0x1f06_c1a8, component) }
+        try bus.writeWord(0x1f06_c1a8, 0x4455_66ff)
+        try bus.writeWord(0x1f06_c1a8, 0x7788_9900)
+        for controller in graphics.colorMappingControllers {
+            XCTAssertEqual(controller.displayModes[0], 0x8200_0000)
+            XCTAssertEqual(controller.displayModes[1], 0)
+            XCTAssertEqual(controller.miscellaneousRegisters, [0, 0, 0, 0x0e, 0, 0, 0])
+            XCTAssertEqual(controller.colorLookupTable[0x1ffe], 0x11_2233)
+            XCTAssertEqual(controller.colorLookupTable[0x1fff], 0x44_5566)
+            XCTAssertEqual(controller.colorLookupTable[0], 0x77_8899)
+            XCTAssertEqual(controller.addressPointer, 1)
+        }
+        // A new address discards a partly received entry.
+        try setAddress(0x100)
+        try bus.writeByte(0x1f06_c1a8, 0xaa)
+        try bus.writeByte(0x1f06_c1a8, 0xbb)
+        try setAddress(0x101)
+        for component: UInt8 in [1, 2, 3] { try bus.writeByte(0x1f06_c1a8, component) }
+        XCTAssertEqual(graphics.colorMappingControllers[4].colorLookupTable[0x100], 0)
+        XCTAssertEqual(graphics.colorMappingControllers[4].colorLookupTable[0x101], 0x01_0203)
+        // Each window reaches its own controller only.
+        for index in 0..<5 {
+            let window = 0x1f06_c100 + UInt32(index) * 0x20
+            try setAddress(UInt16(index + 1) * 4, window: window)
+            try bus.writeWord(window + 4, 0x0100_0000 * UInt32(index + 1))
+            XCTAssertEqual(try bus.readByte(window + 0x10), UInt8(index + 2) * 4)
+            XCTAssertEqual(try bus.readWord(window + 0x14), 0)
+            XCTAssertEqual(try bus.readByte(window + 0x1c), 0x02)
+        }
+        for (index, controller) in graphics.colorMappingControllers.enumerated() {
+            for displayIdentifier in 1...5 {
+                XCTAssertEqual(controller.displayModes[displayIdentifier],
+                               displayIdentifier == index + 1 ? 0x0100_0000 * UInt32(index + 1) : 0)
+            }
+        }
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    func testColorMappingControllerRejectsUndocumentedAccesses() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        // Mode words are 32 bits at display ID times four, 32 display IDs.
+        try bus.writeByte(0x1f06_c104, 1)
+        try bus.writeHalfword(0x1f06_c104, 1)
+        try bus.writeByte(0x1f06_c110, 2)
+        try bus.writeWord(0x1f06_c104, 1)
+        try bus.writeByte(0x1f06_c110, 0x80)
+        try bus.writeWord(0x1f06_c104, 1)
+        // Seven miscellaneous registers.
+        try bus.writeByte(0x1f06_c110, 7)
+        try bus.writeByte(0x1f06_c100, 1)
+        // Thirteen address bits; colour bytes are bytes.
+        try bus.writeByte(0x1f06_c114, 0x20)
+        try bus.writeHalfword(0x1f06_c108, 1)
+        // Signature, byte counter and status writes, and data readback.
+        for port: UInt32 in [0x0c, 0x18, 0x1c] { try bus.writeByte(0x1f06_c100 + port, 0) }
+        for port: UInt32 in [0x00, 0x04, 0x08, 0x0c, 0x18] {
+            XCTAssertThrowsError(try bus.readWord(0x1f06_c100 + port))
+        }
+        XCTAssertThrowsError(try bus.readHalfword(0x1f06_c11c))
+        XCTAssertEqual(faults.count, 16)
+        faults.removeAll()
+        // The broadcast window does not answer reads; a broadcast write that
+        // only some controllers can take is reported.
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c1bc))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c1b0))
+        try bus.writeByte(0x1f06_c130, 0)
+        try bus.writeByte(0x1f06_c1a0, 0x5a)
+        XCTAssertEqual(faults.count, 3)
+        XCTAssertEqual(graphics.colorMappingControllers[0].miscellaneousRegisters, [UInt8](repeating: 0, count: 7))
+        XCTAssertEqual(graphics.colorMappingControllers[1].miscellaneousRegisters, [0x5a, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(graphics.colorMappingControllers[0].addressPointer, 7)
+        XCTAssertEqual(graphics.colorMappingControllers[0].displayModes, [UInt32](repeating: 0, count: 32))
+        XCTAssertEqual(graphics.colorMappingControllers[0].colorLookupTable, [UInt32](repeating: 0, count: 0x2000))
+    }
+
     func testHQ2MicrocodeUploadReadbackAndIsolation() throws {
         let graphics = ExpressGraphics()
         let bus = makeBus(graphics)
