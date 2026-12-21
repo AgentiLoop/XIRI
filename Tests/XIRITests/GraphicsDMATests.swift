@@ -137,6 +137,37 @@ final class GraphicsDMATests: XCTestCase {
         XCTAssertEqual(Array(machine.entryGraphics.frameBuffer.prefix(8)), [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28])
     }
 
+    func testUnalignedDMAResumesAtPageBoundaryWithoutOverwritingDisabledLanes() throws {
+        for alignment in 1...3 {
+            let machine = try makeMachine()
+            let pageTable = memoryBase + 0x10_0000, frame = memoryBase + 0x20_0000
+            let virtualAddress = UInt32(0x0040_0ffc + alignment)
+            mapUserPages(machine, virtualAddress: virtualAddress,
+                         frames: [(frame, 0x40000006), (frame + 0x1000, 0x40000004)], pageTable: pageTable)
+            for x in 0..<12 { machine.entryGraphics.plot(x, 0, 0x7e) }
+            for index in 0..<5 {
+                try machine.physicalAddressSpace.writeByte(frame + UInt32(0xffc + alignment + index), UInt8(0x21 + index))
+            }
+            rex(machine, 0x0c, 0); rex(machine, 0x1c, 0)
+            rex(machine, 0x84, UInt32(alignment + 4)); rex(machine, 0x88, 0)
+            rex(machine, 0x800, 0); rex(machine, 0x00, 0x3020_00a9)
+            startTransfer(machine, address: virtualAddress, width: 5, lines: 1)
+            XCTAssertEqual(readController(machine, 0x204c), 0x01)
+            XCTAssertEqual(readController(machine, 0x2004), 0x0040_1000)
+            XCTAssertEqual(machine.memoryController.graphicsDMAWordCount, 1)
+            var expected = [UInt8](repeating: 0x7e, count: 12)
+            for index in 0..<(4 - alignment) { expected[alignment + index] = UInt8(0x21 + index) }
+            XCTAssertEqual(Array(machine.entryGraphics.frameBuffer.prefix(12)), expected)
+            try machine.physicalAddressSpace.writeWord(pageTable + 4, ((frame + 0x1000) >> 12) << 6 | 0x40000006)
+            writeController(machine, 0x164, 0); writeController(machine, 0x2044, 1)
+            for index in 0..<5 { expected[alignment + index] = UInt8(0x21 + index) }
+            XCTAssertEqual(readController(machine, 0x204c), 0x08)
+            XCTAssertEqual(readController(machine, 0x2004), virtualAddress + 5)
+            XCTAssertEqual(machine.memoryController.graphicsDMAWordCount, 2)
+            XCTAssertEqual(Array(machine.entryGraphics.frameBuffer.prefix(12)), expected)
+        }
+    }
+
     /// Graphics to host: LDPIXEL words into a writable page; a page without
     /// the dirty bit is not written.
     func testPixelsReadBackIntoMemory() throws {
