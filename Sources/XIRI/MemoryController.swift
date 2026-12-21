@@ -48,6 +48,8 @@ public final class MemoryController: MemoryMappedDevice, TimedDevice {
     /// Bus accessors wired by the machine; nil results are bus errors.
     public var physicalWordReader: ((UInt32) -> UInt32?)?
     public var physicalWordWriter: ((UInt32, UInt32) -> Bool)?
+    /// GIO writes retain memory byte alignment and byte enables (bit 3 = MSB).
+    public var graphicsDMAWordWriter: ((UInt32, UInt32, UInt8) -> Bool)?
     public var physicalByteReader: ((UInt32) -> UInt8?)?
     public var physicalByteWriter: ((UInt32, UInt8) -> Bool)?
     /// Stores bytes into main memory in one go (for fills).
@@ -131,7 +133,8 @@ public final class MemoryController: MemoryMappedDevice, TimedDevice {
                 continue
             }
             let address = registerValues[0x2004] ?? 0
-            let byteCount = min(4, dmaBytesRemainingInLine)
+            let firstLane = toMemory ? 0 : Int(address & 3)
+            let byteCount = min(4 - firstLane, dmaBytesRemainingInLine)
             var physicalAddresses = [UInt32]()
             for index in 0..<byteCount {
                 guard let physical = translateDMAAddress(address &+ UInt32(index), forWriting: toMemory) else { break }
@@ -149,9 +152,13 @@ public final class MemoryController: MemoryMappedDevice, TimedDevice {
                 var word: UInt32 = 0
                 for (index, physical) in physicalAddresses.enumerated() {
                     guard let byte = physicalByteReader?(physical) else { dmaStatus = MemoryController.dmaStatusMemoryError; break }
-                    word |= UInt32(byte) << UInt32(24 - index * 8)
+                    word |= UInt32(byte) << UInt32(24 - (firstLane + index) * 8)
                 }
-                if dmaStatus == 0 && physicalWordWriter?(gioAddress, word) != true { dmaStatus = MemoryController.dmaStatusBusError }
+                if dmaStatus == 0 {
+                    let lanes = UInt8(((1 << byteCount) - 1) << (4 - firstLane - byteCount))
+                    let written = graphicsDMAWordWriter?(gioAddress, word, lanes) ?? physicalWordWriter?(gioAddress, word)
+                    if written != true { dmaStatus = MemoryController.dmaStatusBusError }
+                }
             }
             guard dmaStatus == 0 else { break }
             graphicsDMAWordCount &+= 1
