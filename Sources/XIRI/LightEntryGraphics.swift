@@ -265,7 +265,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         case 0x10: xStartFixedPoint = (word & 0x007f_ffff) << 4; patternColumnX = xStart
         case 0x14: xStartFixedPoint = word & 0x07ff_ffff
         case 0x18: xEnd = Int((word >> 11) & 0xfff)
-        case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart; patternColumnX = xStart
+        case 0x1c: yStart = signedValue & 0xfff; patternRowY = yStart
         case 0x20: yStartFixedPoint = (word & 0x007f_ffff) << 4; patternRowY = yStart
         case 0x24: yStartFixedPoint = word & 0x07ff_ffff
         case 0x28: yEnd = Int((word >> 11) & 0xfff)
