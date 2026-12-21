@@ -208,10 +208,14 @@ extension LightEntryGraphics {
         }
         if !pipeline.masks.isEmpty {
             let clipIdentifierBit = UInt8(1) << clipIdentifierBuffer[index]
-            var passes = false
+            let complementsVisibility = pipeline.masks.allSatisfy { !$0.drawsInside }
+            var passes = complementsVisibility
             for mask in pipeline.masks {
                 let inside = screenX >= mask.left && screenX <= mask.right && screenY >= mask.top && screenY <= mask.bottom
-                if inside == mask.drawsInside && mask.clipIdentifierSet & clipIdentifierBit != 0 { passes = true; break }
+                let matches = inside == mask.drawsInside && mask.clipIdentifierSet & clipIdentifierBit != 0
+                if complementsVisibility {
+                    if !matches { passes = false; break }
+                } else if matches { passes = true; break }
             }
             guard passes else { return }
         }
