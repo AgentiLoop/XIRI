@@ -13,6 +13,15 @@ public final class ExpressGraphics: MemoryMappedDevice {
     public static let identificationOffset: UInt32 = 0x0006_a07c
 
     private var sharedMemory = [UInt8](repeating: 0, count: Int(sharedMemorySize))
+    // Provisional aperture ending before GE7; storage only, not HQ2 execution.
+    // Zero initialization and full word retention are model assumptions.
+    private var hq2Microcode = [UInt32](repeating: 0, count: 0x8000 / 4)
+
+    private func hq2MicrocodeIndex(offset: UInt32, byteCount: Int) -> Int? {
+        guard byteCount == 4, offset >= 0x60000, offset < 0x68000,
+              offset & 3 == 0 else { return nil }
+        return Int((offset - 0x60000) / 4)
+    }
 
     public init() {}
 
@@ -41,6 +50,9 @@ public final class ExpressGraphics: MemoryMappedDevice {
     }
 
     private func readRegisterUntraced(offset: UInt32, byteCount: Int) -> UInt64? {
+        if let index = hq2MicrocodeIndex(offset: offset, byteCount: byteCount) {
+            return UInt64(hq2Microcode[index])
+        }
         if offset == Self.identificationOffset && byteCount == 4 {
             return 0xdead_beef
         }
@@ -69,8 +81,15 @@ public final class ExpressGraphics: MemoryMappedDevice {
                 sharedMemory[index] = UInt8(truncatingIfNeeded: value >> ((byteCount - 1 - byte) * 8))
             }
         }
+        let handled: Bool
+        if let index = hq2MicrocodeIndex(offset: offset, byteCount: byteCount) {
+            hq2Microcode[index] = UInt32(truncatingIfNeeded: value)
+            handled = true
+        } else {
+            handled = range != nil
+        }
         registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
-                                              wasWrite: true, handled: range != nil))
-        return range != nil
+                                              wasWrite: true, handled: handled))
+        return handled
     }
 }
