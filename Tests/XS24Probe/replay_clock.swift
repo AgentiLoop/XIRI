@@ -25,6 +25,12 @@ struct Write: Equatable {
 final class RecordingPorts: MemoryMappedDevice {
     var writes: [Write] = []
     var unexpectedAccess = false
+    let rejectAt: Int?
+
+    init(rejectAt: Int? = nil) {
+        self.rejectAt = rejectAt
+    }
+
 
     func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
         unexpectedAccess = true
@@ -36,8 +42,9 @@ final class RecordingPorts: MemoryMappedDevice {
             unexpectedAccess = true
             return false
         }
+        let accepted = writes.count != rejectAt
         writes.append(Write(offset: offset, value: value))
-        return true
+        return accepted
     }
 }
 // Candidate interpretation only: ICS1562B datasheet, serial mapping pp. 11-14.
@@ -134,42 +141,9 @@ require(word(0x115a0) == 0x27bdffe8 && word(0x11664) == 0xa02dc000 &&
         word(0x11794) == 0x0ff0356f && word(0x117b8) == 0x03e00008,
         "PROM does not match inspected -005 routine anchors")
 
+var rejectionCases = 0
 for revision: UInt8 in [3, 4] {
     for monitor: UInt8 in [0, 1, 6] {
-        let memory = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
-        memory.installBootPROMImage(image)
-        let ports = RecordingPorts()
-        memory.attachDevice(ports, physicalStart: 0x1f000000, length: 0x00400000,
-                            name: "write recorder (no hardware effects)")
-        var busFault = false
-        memory.busFaultObserver = { _ in busFault = true }
-        let cpu = MIPSProcessor(physicalAddressSpace: memory)
-        cpu.cp0Status = 0
-        // Synthetic argument structure: routine reads monitor at +0x2d,
-        // board revision at +0x2e. These are not full boot-state snapshots.
-        try memory.writeByte(0x0800102d, monitor)
-        try memory.writeByte(0x0800102e, revision)
-        cpu.writeGeneralRegister(4, 0xffffffffbf000000)
-        cpu.writeGeneralRegister(5, 0xffffffffa8001000)
-        cpu.writeGeneralRegister(29, 0xffffffffa8030000)
-        cpu.writeGeneralRegister(31, 0xffffffffa8002000)
-        cpu.jump(to: 0xbfc115a0)
-        var delays: [UInt64] = []
-        while cpu.programCounter != 0xa8002000 && cpu.executedInstructionCount < 5000 {
-            if cpu.programCounter == 0xbfc0d5bc {
-                // Deliberately skip the delay helper, not any graphics code.
-                delays.append(cpu.readGeneralRegister(4))
-                cpu.jump(to: UInt32(truncatingIfNeeded: cpu.readGeneralRegister(31)))
-                continue
-            }
-            require((0xbfc115a0..<0xbfc117c0).contains(cpu.programCounter),
-                    "execution escaped inspected routine")
-            cpu.executeInstructions(1)
-            require(!busFault && !ports.unexpectedAccess && cpu.cp0Cause == 0,
-                    "unexpected access or CPU exception")
-        }
-        require(cpu.programCounter == 0xa8002000, "5000-instruction budget exhausted")
-        require(cpu.readGeneralRegister(29) == 0xffffffffa8030000, "stack not restored")
         var expected: [Write] = []
         if revision < 4 {
             if monitor != 6 {
@@ -197,20 +171,85 @@ for revision: UInt8 in [3, 4] {
             expected.append(Write(offset: 0x6c004, value: 0))
             expected.append(Write(offset: 0x6c004, value: 1))
         }
-        require(ports.writes == expected, "write sequence mismatch for revision \(revision), monitor \(monitor)")
-        require(delays == (revision < 4 ? [] : [3]), "unexpected delay calls")
-        print("PASS revision=\(revision) monitor=\(monitor) instructions=\(cpu.executedInstructionCount) writes=\(ports.writes.count) intercepted-delays=\(delays)")
-        if revision == 4 && monitor != 6 {
-            let samples = ports.writes.filter { $0.offset == 0x6c020 }.map { $0.value }
-            guard let candidate = ClockCandidate(samples) else {
-                require(false, "recorded serial packet does not match candidate framing")
-                exit(1)
+        // Baseline checkpoints are diagnostic comparisons, not hardware evidence.
+        var checkpoints: [(pc: UInt32, instructions: UInt64, delays: [UInt64])] = []
+        let rejectionPoints: [Int?] = [nil] + expected.indices.map { Optional($0) }
+        for rejectAt in rejectionPoints {
+            let memory = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
+            memory.installBootPROMImage(image)
+            let ports = RecordingPorts(rejectAt: rejectAt)
+            memory.attachDevice(ports, physicalStart: 0x1f000000, length: 0x00400000,
+                                name: "write recorder (no hardware effects)")
+            var faultCount = 0
+            memory.busFaultObserver = { _ in faultCount += 1 }
+            let cpu = MIPSProcessor(physicalAddressSpace: memory)
+            cpu.cp0Status = 0
+            // Synthetic arguments, not full boot-state snapshots.
+            try memory.writeByte(0x0800102d, monitor)
+            try memory.writeByte(0x0800102e, revision)
+            cpu.writeGeneralRegister(4, 0xffffffffbf000000)
+            cpu.writeGeneralRegister(5, 0xffffffffa8001000)
+            cpu.writeGeneralRegister(29, 0xffffffffa8030000)
+            cpu.writeGeneralRegister(31, 0xffffffffa8002000)
+            cpu.jump(to: 0xbfc115a0)
+            var delays: [UInt64] = []
+            var faultPC: UInt32 = 0
+            while cpu.programCounter != 0xa8002000 && cpu.executedInstructionCount < 5000 {
+                if cpu.programCounter == 0xbfc0d5bc {
+                    // Deliberately skip the delay helper, not any graphics code.
+                    delays.append(cpu.readGeneralRegister(4))
+                    cpu.jump(to: UInt32(truncatingIfNeeded: cpu.readGeneralRegister(31)))
+                    continue
+                }
+                require((0xbfc115a0..<0xbfc117c0).contains(cpu.programCounter),
+                        "execution escaped inspected routine")
+                let pc = cpu.programCounter
+                let count = ports.writes.count
+                cpu.executeInstructions(1)
+                if rejectAt == nil && ports.writes.count != count {
+                    checkpoints.append((pc, UInt64(cpu.executedInstructionCount), delays))
+                }
+                if faultCount != 0 {
+                    faultPC = pc
+                    break
+                }
+                require(!ports.unexpectedAccess && cpu.cp0Cause == 0,
+                        "unexpected access or CPU exception")
             }
-            print("  HYPOTHESIS ICS1562B-201: \(candidate.report); chip/wiring unverified")
+            require(!ports.unexpectedAccess && cpu.cp0Cause == 0,
+                    "unexpected access or CPU exception at stop")
+            if let rejectAt {
+                let checkpoint = checkpoints[rejectAt]
+                require(faultCount == 1 && faultPC == checkpoint.pc,
+                        "did not stop at rejected clock store")
+                require(UInt64(cpu.executedInstructionCount) == checkpoint.instructions,
+                        "executed beyond rejected clock store")
+                require(ports.writes == Array(expected.prefix(rejectAt + 1)),
+                        "rejected clock prefix mismatch")
+                require(delays == checkpoint.delays, "delay calls crossed rejection boundary")
+                rejectionCases += 1
+                continue
+            }
+            require(faultCount == 0, "unexpected baseline bus fault")
+            require(cpu.programCounter == 0xa8002000, "5000-instruction budget exhausted")
+            require(cpu.readGeneralRegister(29) == 0xffffffffa8030000, "stack not restored")
+            require(ports.writes == expected, "write sequence mismatch for revision \(revision), monitor \(monitor)")
+            require(checkpoints.count == expected.count, "missing write checkpoints")
+            require(delays == (revision < 4 ? [] : [3]), "unexpected delay calls")
+            print("PASS revision=\(revision) monitor=\(monitor) instructions=\(cpu.executedInstructionCount) writes=\(ports.writes.count) intercepted-delays=\(delays)")
+            if revision == 4 && monitor != 6 {
+                let samples = ports.writes.filter { $0.offset == 0x6c020 }.map { $0.value }
+                guard let candidate = ClockCandidate(samples) else {
+                    require(false, "recorded serial packet does not match candidate framing")
+                    exit(1)
+                }
+                print("  HYPOTHESIS ICS1562B-201: \(candidate.report); chip/wiring unverified")
+            }
+            for write in ports.writes {
+                print(String(format: "  W1 %08x %02llx", 0x1f000000 + write.offset, write.value))
+            }
         }
-        for write in ports.writes {
-            print(String(format: "  W1 %08x %02llx", 0x1f000000 + write.offset, write.value))
-        }
+        print("PASS revision=\(revision) monitor=\(monitor) rejected each of \(expected.count) writes")
     }
 }
-print("Six isolated routine replays passed; no hardware effects or timing validated.")
+print("Six isolated routine replays and \(rejectionCases) rejection cases passed; no hardware effects or timing validated.")
