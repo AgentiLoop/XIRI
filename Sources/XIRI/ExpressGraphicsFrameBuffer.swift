@@ -36,12 +36,65 @@ struct ExpressGraphicsFrameBuffer {
         changeCount &+= 1
     }
 
-    /// Copies the pixel planes of a box to another place. The whole source is
-    /// read before anything is stored, so the two boxes may overlap. Source
-    /// pixels off the screen are not copied; destination pixels off the
-    /// screen are not stored.
+    /// The sixteen raster operations in X11 numbering (0 clear, 3 copy,
+    /// 6 exclusive or, 10 invert, 15 set, ...), on whole pixel words.
+    static func rasterOperationResult(_ operation: UInt32, source: UInt32, destination: UInt32) -> UInt32 {
+        switch operation & 0xf {
+        case 0: return 0
+        case 1: return source & destination
+        case 2: return source & ~destination
+        case 3: return source
+        case 4: return ~source & destination
+        case 5: return destination
+        case 6: return source ^ destination
+        case 7: return source | destination
+        case 8: return ~(source | destination)
+        case 9: return ~(source ^ destination)
+        case 10: return ~destination
+        case 11: return source | ~destination
+        case 12: return ~source
+        case 13: return ~source | destination
+        case 14: return ~(source & destination)
+        default: return ~0
+        }
+    }
+
+    /// Combines a source word with every pixel of a horizontal run through a
+    /// raster operation and stores the bits the write mask selects. y counts
+    /// down from the top scanline here, as the window system's commands do.
+    /// The run is clipped to the screen.
+    mutating func combineSpan(leftX: Int, topDownY: Int, width: Int, source: UInt32, writeMask: UInt32,
+                              rasterOperation: UInt32) {
+        guard topDownY >= 0, topDownY < Self.height, writeMask != 0 else { return }
+        let firstX = max(leftX, 0), endX = min(leftX + width, Self.width)
+        guard firstX < endX else { return }
+        let row = (Self.height - 1 - topDownY) * Self.width
+        if rasterOperation & 0xf == 3 {
+            let storedBits = source & writeMask
+            for index in (row + firstX)..<(row + endX) {
+                pixelWords[index] = pixelWords[index] & ~writeMask | storedBits
+            }
+        } else {
+            for index in (row + firstX)..<(row + endX) {
+                let destination = pixelWords[index]
+                let result = Self.rasterOperationResult(rasterOperation, source: source, destination: destination)
+                pixelWords[index] = destination & ~writeMask | result & writeMask
+            }
+        }
+        changeCount &+= 1
+    }
+
+    func pixelWord(x: Int, topDownY: Int) -> UInt32 {
+        pixelWords[(Self.height - 1 - topDownY) * Self.width + x]
+    }
+
+    /// Copies the planes the write mask selects from a box to another place.
+    /// The whole source is read before anything is stored, so the two boxes
+    /// may overlap. Source pixels off the screen are not copied; destination
+    /// pixels off the screen are not stored.
     mutating func copyPixelPlanes(sourceLeftX: Int, sourceBottomY: Int, width: Int, height: Int,
-                                  destinationLeftX: Int, destinationBottomY: Int) {
+                                  destinationLeftX: Int, destinationBottomY: Int,
+                                  writeMask: UInt32 = ExpressGraphicsFrameBuffer.pixelPlaneMask) {
         guard width > 0, height > 0, width <= Self.width, height <= Self.height else { return }
         var copiedPlanes = [UInt32?](repeating: nil, count: width * height)
         for row in 0..<height {
@@ -50,7 +103,7 @@ struct ExpressGraphicsFrameBuffer {
             for column in 0..<width {
                 let x = sourceLeftX + column
                 guard x >= 0, x < Self.width else { continue }
-                copiedPlanes[row * width + column] = pixelWords[y * Self.width + x] & Self.pixelPlaneMask
+                copiedPlanes[row * width + column] = pixelWords[y * Self.width + x] & writeMask
             }
         }
         for row in 0..<height {
@@ -59,7 +112,7 @@ struct ExpressGraphicsFrameBuffer {
             for column in 0..<width {
                 let x = destinationLeftX + column
                 guard x >= 0, x < Self.width, let planes = copiedPlanes[row * width + column] else { continue }
-                pixelWords[y * Self.width + x] = pixelWords[y * Self.width + x] & ~Self.pixelPlaneMask | planes
+                pixelWords[y * Self.width + x] = pixelWords[y * Self.width + x] & ~writeMask | planes
             }
         }
         changeCount &+= 1

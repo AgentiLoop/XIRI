@@ -90,6 +90,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
 
     private static func touchesDisplayState(offset: UInt32) -> Bool {
         (0x0004_0000..<0x0006_0000).contains(offset) || (0x0006_c000..<0x0006_c200).contains(offset)
+            || offset == Self.dmaDataPortOffset
     }
 
     public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
@@ -127,6 +128,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         if let (engine, word) = geometryEngineWindowWord(offset: offset, byteCount: byteCount) {
             return UInt64(commandEngine.geometryEngines.readWindow(engine: engine, word: word))
         }
+        if offset == Self.dmaDataPortOffset, byteCount == 4 { return readDMADataPort() }
         if let registerOffset = commandEngineRegisterOffset(offset: offset, byteCount: byteCount) {
             return commandEngine.readRegister(offset: registerOffset).map { UInt64($0) }
         }
@@ -236,10 +238,58 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         for byte in 0..<4 { sharedMemory[index * 4 + byte] = UInt8(truncatingIfNeeded: value >> UInt32(24 - 8 * byte)) }
     }
 
+    /// The X server's drawing commands to the system's own microcode.
+    private(set) var windowSystemCommandInterpreter = ExpressGraphicsWindowSystemCommandInterpreter()
+
+    private func receiveWindowSystemWord(fifoWordIndex: UInt32, isDataWord: Bool, value: UInt32) -> Bool? {
+        switch windowSystemCommandInterpreter.receive(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord,
+                                                      value: value, frameBuffer: &frameBuffer) {
+        case .notAWindowSystemCommand:
+            return nil
+        case .accepted:
+            return true
+        case .rejected:
+            return false
+        case .completedSynchronization:
+            commandEngine.raiseFinishFlagThree()
+            return true
+        case .completedImageReadback(let words):
+            let firstWord = ExpressGraphicsWindowSystemCommandInterpreter.imageReadbackSharedMemoryWord
+            for (index, word) in words.enumerated() { writeSharedMemoryWord(index: firstWord + index, value: word) }
+            commandEngine.raiseFinishFlagThree()
+            return true
+        case .completedPixelTransfer:
+            commandEngine.raiseFinishFlagTwo()
+            return true
+        }
+    }
+
+    /// The command engine's DMA data port. The memory controller's graphics
+    /// DMA moves the pixel rows of a transfer the kernel has announced
+    /// through the FIFO; finish flag 2 follows the last word.
+    static let dmaDataPortOffset: UInt32 = 0x0006_a068
+
+    private func writeDMADataPort(value: UInt32) -> Bool {
+        switch windowSystemCommandInterpreter.receiveDMAWord(value, frameBuffer: &frameBuffer) {
+        case .noTransferPending: return false
+        case .accepted: return true
+        case .completedTransfer:
+            commandEngine.raiseFinishFlagTwo()
+            return true
+        }
+    }
+
+    private func readDMADataPort() -> UInt64? {
+        guard let next = windowSystemCommandInterpreter.nextDMAReadWord() else { return nil }
+        if next.isLastWord { commandEngine.raiseFinishFlagTwo() }
+        return UInt64(next.word)
+    }
+
     private func receiveCommandFIFOWord(fifoWordIndex: UInt32, value: UInt32) -> Bool {
         let isDataWord = ExpressGraphicsTextportCommandInterpreter.dataWordIndices.contains(fifoWordIndex)
         let commandInProgress = textportCommandInterpreter.isWaitingForArguments
             || kernelRequestInterpreter.isWaitingForArguments
+            || windowSystemCommandInterpreter.isReceivingDataWords
         if microcodeAwaitsStartArgument, !commandInProgress {
             microcodeAwaitsStartArgument = false
             if isDataWord {
@@ -249,6 +299,17 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
                 commandEngine.raiseFinishFlagTwo()
                 return true
             }
+        }
+        if !isDataWord, kernelRequestInterpreter.isWaitingForArguments { return false }
+        if !textportCommandInterpreter.isWaitingForArguments, !kernelRequestInterpreter.isWaitingForArguments {
+            // A command word ends a record stream; a fixed command must be
+            // complete before the next one.
+            if !isDataWord, windowSystemCommandInterpreter.isWaitingForArguments { return false }
+            if windowSystemCommandInterpreter.isReceivingDataWords || !isDataWord,
+               let accepted = receiveWindowSystemWord(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
+                return accepted
+            }
+            if !isDataWord { windowSystemCommandInterpreter.endOpenStream() }
         }
         if !textportCommandInterpreter.isWaitingForArguments {
             switch kernelRequestInterpreter.receive(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
@@ -295,6 +356,12 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             summary += "\n  textport command \(command.rawValue) (\(command)) completed \(count) times"
         }
         if let microcodeStartArgument { summary += "\n  microcode start argument \(microcodeStartArgument)" }
+        for (command, count) in windowSystemCommandInterpreter.completedCommandCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            summary += "\n  window system command \(command.rawValue) (\(command)) completed \(count) times"
+        }
+        summary += String(format: "\n  window system mode=%x planeMask=%06x rasterOperation=%d",
+                          windowSystemCommandInterpreter.planeGroupMode, windowSystemCommandInterpreter.planeMask,
+                          windowSystemCommandInterpreter.rasterOperation)
         for (request, count) in kernelRequestInterpreter.completedRequestCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             summary += "\n  kernel request \(request.rawValue) (\(request)) completed \(count) times"
         }
@@ -317,6 +384,9 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             commandEngine.geometryEngines.writeWindow(engine: engine, word: word,
                                                       value: UInt32(truncatingIfNeeded: value))
             return true
+        }
+        if offset == Self.dmaDataPortOffset, byteCount == 4 {
+            return writeDMADataPort(value: UInt32(truncatingIfNeeded: value))
         }
         if let registerOffset = commandEngineRegisterOffset(offset: offset, byteCount: byteCount) {
             let accepted = commandEngine.writeRegister(offset: registerOffset, value: UInt32(truncatingIfNeeded: value))
