@@ -102,7 +102,22 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         return value
     }
 
+    // The board's registers fill the lower 2 MiB of the 4 MiB graphics slot it
+    // answers in. After a failed boot the IP20 -005 PROM runs its Entry
+    // graphics probe on this slot with no bus error handler (stores at
+    // 0xbfc12868 and 0xbfc1286c, load at 0xbfc12870, then a compare at
+    // 0xbfc1288c), so with this board fitted those accesses must complete.
+    // techomancer/iris models the same: the whole slot answers, unused
+    // addresses read zero. Zero is that model's value, not a measured one.
+    static let registerAreaLength: UInt32 = 0x0020_0000
+
+    private func isAboveRegisterArea(offset: UInt32, byteCount: Int) -> Bool {
+        (byteCount == 1 || byteCount == 2 || byteCount == 4 || byteCount == 8)
+            && offset >= Self.registerAreaLength && offset <= Self.graphicsSlotLength - UInt32(byteCount)
+    }
+
     private func readRegisterUntraced(offset: UInt32, byteCount: Int) -> UInt64? {
+        if isAboveRegisterArea(offset: offset, byteCount: byteCount) { return 0 }
         if let index = hq2MicrocodeIndex(offset: offset, byteCount: byteCount) {
             return UInt64(hq2Microcode[index])
         }
@@ -312,7 +327,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         if let index = hq2MicrocodeIndex(offset: offset, byteCount: byteCount) {
             hq2Microcode[index] = UInt32(truncatingIfNeeded: value)
             handled = true
-        } else if range != nil {
+        } else if range != nil || isAboveRegisterArea(offset: offset, byteCount: byteCount) {
             handled = true
         } else if Self.touchesDisplayState(offset: offset) {
             displayStateLock.lock()

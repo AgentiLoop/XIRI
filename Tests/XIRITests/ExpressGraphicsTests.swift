@@ -72,8 +72,9 @@ final class ExpressGraphicsTests: XCTestCase {
         let bus = makeBus(graphics)
         var faults = [PhysicalBusFault]()
         bus.busFaultObserver = { faults.append($0) }
-        // FIFO, HQ2 FIN1 and the LG1 REX window are not implemented here.
-        for offset: UInt32 in [0x40644, 0x6a048, 0x3f0000] {
+        // A FIFO command before the microcode runs, HQ2 FIN1, and the unused
+        // space between the board's registers are not implemented here.
+        for offset: UInt32 in [0x40644, 0x6a048, 0x1f0000] {
             XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
             XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 4, value: 1))
             XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
@@ -82,6 +83,34 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(faults.count, 6)
         XCTAssertEqual(faults.filter { $0.wasWrite }.count, 3)
     }
+    func testSlotAboveTheRegisterAreaAnswersTheEntryGraphicsProbe() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        // The probe the PROM runs with no bus error handler: two stores, a
+        // load, then a compare that only an Entry graphics board satisfies.
+        try bus.writeWord(0x1f3f_000c, 0x1234_5678)
+        try bus.writeWord(0x1f3f_0000, 0)
+        XCTAssertEqual(try bus.readWord(0x1f3f_0800), 0)
+        XCTAssertNotEqual(try bus.readWord(0x1f3f_0014), 0x033c_0000)
+        // The upper 2 MiB of the slot, every width; nothing is stored.
+        XCTAssertEqual(try bus.readByte(0x1f20_0000), 0)
+        XCTAssertEqual(try bus.readHalfword(0x1f3f_fffe), 0)
+        XCTAssertEqual(try bus.readDoubleword(0x1f3f_fff8), 0)
+        try bus.writeByte(0x1f3f_ffff, 0xff)
+        XCTAssertEqual(try bus.readByte(0x1f3f_ffff), 0)
+        XCTAssertTrue(faults.isEmpty)
+        // Below it, unused addresses stay unsupported; so do accesses that
+        // would run off the end of the slot.
+        XCTAssertThrowsError(try bus.readWord(0x1f1f_fffc))
+        try bus.writeWord(0x1f1f_fffc, 1)
+        XCTAssertNil(graphics.readRegister(offset: 0x3f_fffd, byteCount: 4))
+        XCTAssertFalse(graphics.writeRegister(offset: 0x3f_fffd, byteCount: 4, value: 0))
+        XCTAssertNil(graphics.readRegister(offset: 0x20_0000, byteCount: 3))
+        XCTAssertEqual(faults.count, 2)
+    }
+
     func testRevisionProfileThroughByteAndWordBusReads() throws {
         let bus = makeBus(ExpressGraphics())
         for (address, expected): (UInt32, UInt32) in [(0x1f06_c000, 0x0b), (0x1f06_c004, 0x12)] {

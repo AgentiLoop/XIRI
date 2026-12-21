@@ -21,7 +21,9 @@ final class ExpressGraphicsIntegrationTests: XCTestCase {
         let machine = try makeMachine(xs24: true)
         XCTAssertNotNil(machine.expressGraphics)
         XCTAssertEqual(try machine.physicalAddressSpace.readWord(0x1f06_a07c), 0xdead_beef)
-        XCTAssertThrowsError(try machine.physicalAddressSpace.readWord(0x1f3f_0000))
+        // No Entry graphics registers: the GR2 slot answers there with zero.
+        try machine.physicalAddressSpace.writeWord(0x1f3f_000c, 0x1234_5678)
+        XCTAssertEqual(try machine.physicalAddressSpace.readWord(0x1f3f_000c), 0)
         XCTAssertFalse(machine.timedDevices.contains { $0 === machine.entryGraphics })
         XCTAssertNil(machine.entryGraphics.verticalRetraceHandler)
         try machine.physicalAddressSpace.writeWord(0x1f00_0040, 0x1234_5678)
@@ -64,7 +66,8 @@ final class ExpressGraphicsIntegrationTests: XCTestCase {
         XCTAssertEqual(accesses.count, 1)
         XCTAssertEqual(accesses.first?.offset, 0x3f0870)
         XCTAssertEqual(accesses.first?.wasWrite, true)
-        XCTAssertEqual(accesses.first?.handled, false)
+        // The GR2 slot takes the word and ignores it; LG1 never sees it.
+        XCTAssertEqual(accesses.first?.handled, true)
         XCTAssertEqual(machine.entryGraphics.frameBufferGeneration, 0)
     }
 
