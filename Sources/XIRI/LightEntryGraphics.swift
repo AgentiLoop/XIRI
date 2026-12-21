@@ -264,6 +264,14 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         // Register storage widths from BSD-3-Clause MAME sgi/light.h.
         switch register {
         case 0x2c: drawingRegisterValues[Int(register >> 2)] = word & 0x0fff
+        // MAME light.cpp minorslope_w/slopecolor_w (BSD-3-Clause):
+        // bit 31 requests negation of the magnitude before readback encoding.
+        case 0x30:
+            let slope = word & 0x8000_0000 == 0 ? word : 0 &- (word & 0xffff)
+            drawingRegisterValues[Int(register >> 2)] = slope & 0x0001_ffff
+        case 0x50, 0x54, 0x58:
+            let slope = word & 0x8000_0000 == 0 ? word : 0 &- (word & 0x000f_ffff)
+            drawingRegisterValues[Int(register >> 2)] = (slope & 0x001f_ffff) | ((slope & 0x0008_0000) << 1)
         case 0x5c: drawingRegisterValues[Int(register >> 2)] = word & 0xff
         case 0x68: drawingRegisterValues[Int(register >> 2)] = word & 0x000f_ffff
         case 0x78: drawingRegisterValues[Int(register >> 2)] = word & 0xffff
