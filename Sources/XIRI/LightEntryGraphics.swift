@@ -80,11 +80,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     }
     var backgroundColorIndex: UInt8 = 0
     var patternRowY: Int = 0
-    /// Next column of the current pattern row. A row wider than one pattern
-    /// word takes several writes: words drawn without the block bit continue
-    /// along the row; a word drawn with the block bit ends the row, and the
-    /// next word starts at x start one row further on. Glyphs that fit one
-    /// word per row use the block bit on every word.
+    /// Next column of the current pattern row. Rows wider than one word
+    /// consume multiple writes. With the block bit set, reaching x end
+    /// advances to x start on the next row.
     var patternColumnX: Int = 0
     var functionSelect: UInt32 = 0
     /// Last value written to every drawing and configuration register; reads
@@ -513,7 +511,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             else if opaque { plot(patternColumnX + column, patternRowY, backgroundColorIndex) }
         }
         patternColumnX += spanWidth
-        let wordEndsRow = (commandRegister & 0x8) != 0
+        let wordEndsRow = (commandRegister & 0x8) != 0 && patternColumnX > xEnd
         if wordEndsRow {
             patternRowY += patternRowStep
             patternColumnX = xStart

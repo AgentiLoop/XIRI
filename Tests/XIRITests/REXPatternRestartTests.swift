@@ -16,7 +16,7 @@ final class REXPatternRestartTests: XCTestCase {
                     let graphics = LightEntryGraphics()
                     let port: UInt32 = patternFlag == 0x400 ? 0x860 : 0x864
                     write(graphics, 0x0c, 10); write(graphics, 0x1c, 20)
-                    write(graphics, 0x84, 73); write(graphics, 0x88, 25)
+                    write(graphics, 0x84, block == 0 ? 73 : 25); write(graphics, 0x88, 25)
                     write(graphics, 0x38, 7)
                     write(graphics, 0, 0x3000_0121 | patternFlag | block | length)
                     write(graphics, port, 0x8000_0000)
@@ -38,7 +38,7 @@ final class REXPatternRestartTests: XCTestCase {
                 let port: UInt32 = patternFlag == 0x400 ? 0x860 : 0x864
                 let command = 0x3000_0121 | patternFlag | block
                 write(graphics, 0x0c, 10); write(graphics, 0x1c, 20)
-                write(graphics, 0x84, 73); write(graphics, 0x88, 25)
+                write(graphics, 0x84, block == 0 ? 73 : 25); write(graphics, 0x88, 25)
                 write(graphics, 0x38, 7)
                 write(graphics, 0, command | 0x80)
                 write(graphics, port, 0x8000_0000)
@@ -81,8 +81,8 @@ final class REXPatternRestartTests: XCTestCase {
             XCTAssertEqual(graphics.frameBuffer.filter { $0 != 0 }.count, 2)
             XCTAssertEqual(graphics.xStart, 30)
             XCTAssertEqual(graphics.yStart, 40)
-            XCTAssertEqual(graphics.patternColumnX, 30)
-            XCTAssertEqual(graphics.patternRowY, 41)
+            XCTAssertEqual(graphics.patternColumnX, 46)
+            XCTAssertEqual(graphics.patternRowY, 40)
         }
     }
 }
