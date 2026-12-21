@@ -52,7 +52,15 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         case 0x0180..<0x01b8:
             return UInt64(audioProcessorRegisters[Int((offset - 0x180) >> 2)])
         case 0x60000..<0x80000:
-            return UInt64(audioProcessorStaticMemory[Int((offset - 0x60000) >> 2)])
+            guard [1, 2, 4, 8].contains(byteCount), offset <= 0x80000 - UInt32(byteCount) else { return nil }
+            var value: UInt64 = 0
+            for byteIndex in 0..<byteCount {
+                let address = offset - 0x60000 + UInt32(byteIndex)
+                let shift = (3 - (address & 3)) * 8
+                let byte = (audioProcessorStaticMemory[Int(address >> 2)] >> shift) & 0xff
+                value = (value << 8) | UInt64(byte)
+            }
+            return value
         case 0x00c0...0x00c3:
             let revisionOneAndAHalf: UInt32 = 1 << 6
             return UInt64(revisionOneAndAHalf)
@@ -99,7 +107,15 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             audioProcessorRegisters[Int((register - 0x180) >> 2)] = UInt32(truncatingIfNeeded: value) & mask
             return true
         case 0x60000..<0x80000:
-            audioProcessorStaticMemory[Int((offset - 0x60000) >> 2)] = UInt32(truncatingIfNeeded: value) & 0x00ff_ffff
+            guard [1, 2, 4, 8].contains(byteCount), offset <= 0x80000 - UInt32(byteCount) else { return false }
+            for byteIndex in 0..<byteCount {
+                let address = offset - 0x60000 + UInt32(byteIndex)
+                let shift = (3 - (address & 3)) * 8
+                let byte = UInt32(truncatingIfNeeded: value >> ((byteCount - 1 - byteIndex) * 8)) & 0xff
+                let index = Int(address >> 2)
+                audioProcessorStaticMemory[index] = ((audioProcessorStaticMemory[index] & ~(0xff << shift))
+                    | (byte << shift)) & 0x00ff_ffff
+            }
             return true
         case 0x00c0...0x00c3:
             return true
