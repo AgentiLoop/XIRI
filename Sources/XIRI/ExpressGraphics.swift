@@ -23,7 +23,24 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return Int(offset)..<(Int(offset) + byteCount)
     }
 
+    public struct RegisterAccess {
+        public let offset: UInt32
+        public let byteCount: Int
+        public let value: UInt64?
+        public let wasWrite: Bool
+        public let handled: Bool
+    }
+    /// Diagnostic observer, called synchronously on the emulation thread.
+    public var registerAccessHandler: ((RegisterAccess) -> Void)?
+
     public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+        let value = readRegisterUntraced(offset: offset, byteCount: byteCount)
+        registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
+                                              wasWrite: false, handled: value != nil))
+        return value
+    }
+
+    private func readRegisterUntraced(offset: UInt32, byteCount: Int) -> UInt64? {
         if offset == Self.identificationOffset && byteCount == 4 {
             return 0xdead_beef
         }
@@ -34,10 +51,14 @@ public final class ExpressGraphics: MemoryMappedDevice {
     }
 
     public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
-        guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return false }
-        for (byte, index) in range.enumerated() {
-            sharedMemory[index] = UInt8(truncatingIfNeeded: value >> ((byteCount - 1 - byte) * 8))
+        let range = sharedMemoryRange(offset: offset, byteCount: byteCount)
+        if let range {
+            for (byte, index) in range.enumerated() {
+                sharedMemory[index] = UInt8(truncatingIfNeeded: value >> ((byteCount - 1 - byte) * 8))
+            }
         }
-        return true
+        registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
+                                              wasWrite: true, handled: range != nil))
+        return range != nil
     }
 }
