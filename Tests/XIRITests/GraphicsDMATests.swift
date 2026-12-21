@@ -77,6 +77,42 @@ final class GraphicsDMATests: XCTestCase {
         XCTAssertEqual(machine.interruptController.localZeroStatus & 0x10, 0, "MCdma polls with the interrupt off")
     }
 
+    func testUnalignedWallpaperDMAKeepsNeighboringBordersAndCompletesEveryRow() throws {
+        let machine = try makeMachine()
+        let pageTable = memoryBase + 0x10_0000, frame = memoryBase + 0x20_0000
+        let virtualBase: UInt32 = 0x1040_2000
+        mapUserPages(machine, virtualAddress: virtualBase, frames: (0..<10).map { (frame + UInt32($0) * 0x1000, 0x40000006) }, pageTable: pageTable)
+        for alignment in 0..<4 {
+            for width in [1, 2, 5, 141, 142, 143, 144] {
+                let left = 112 + alignment, top = 10, height = 159
+                for y in top - 1...top + height {
+                    for x in 110...260 { machine.entryGraphics.plot(x, y, 0x7e) }
+                }
+                for y in 0..<height {
+                    for x in 0..<width {
+                        try machine.physicalAddressSpace.writeByte(frame + UInt32(alignment + y * 256 + x), UInt8((x + y) % 61 + 1))
+                    }
+                }
+                rex(machine, 0x0c, 112); rex(machine, 0x1c, UInt32(top))
+                rex(machine, 0x84, UInt32(left + width - 1)); rex(machine, 0x88, UInt32(top + height - 1))
+                rex(machine, 0x800, 0); rex(machine, 0x08, 0x00ff_0000)
+                rex(machine, 0x00, 0x3020_00a9); rex(machine, 0x47f8, 0x807f_e000)
+                startTransfer(machine, address: virtualBase + UInt32(alignment), width: UInt32(width), lines: UInt32(height), stride: UInt32(256 - width))
+                let pixels = machine.entryGraphics.frameBuffer
+                var mismatches = 0
+                for y in top - 1...top + height {
+                    for x in 110...260 {
+                        let expected: UInt8 = y >= top && y < top + height && x >= left && x < left + width
+                            ? UInt8((x - left + y - top) % 61 + 1) : 0x7e
+                        if pixels[y * 1024 + x] != expected { mismatches += 1 }
+                    }
+                }
+                XCTAssertEqual(mismatches, 0, "alignment \(alignment), width \(width)")
+                XCTAssertEqual(readController(machine, 0x204c), 0x08)
+            }
+        }
+    }
+
     /// vdma_wait: a page whose valid bit the kernel cleared to sample
     /// references stops the engine with only bit 0 set; the kernel sets the
     /// bit and writes DMA_STDMA to carry on.
