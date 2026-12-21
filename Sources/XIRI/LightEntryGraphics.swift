@@ -56,7 +56,24 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     /// Colour indices, one byte per pixel, row-major.
     public private(set) var frameBuffer = [UInt8](repeating: 0, count: 1024 * 768)
     /// Four 256-entry Bt479 palette banks as 0x00RRGGBB.
-    public var palette = [UInt32](repeating: 0, count: 1024)
+    public var palette: [UInt32] {
+        get {
+            frameBufferLock.lock(); defer { frameBufferLock.unlock() }
+            return paletteStorage
+        }
+        set {
+            frameBufferLock.lock(); defer { frameBufferLock.unlock() }
+            paletteStorage = newValue
+            generation &+= 1
+        }
+        _modify {
+            frameBufferLock.lock()
+            defer { generation &+= 1; frameBufferLock.unlock() }
+            yield &paletteStorage
+        }
+    }
+    // Internal accesses hold frameBufferLock, except during initialization.
+    private var paletteStorage = [UInt32](repeating: 0, count: 1024)
     public var frameBufferGeneration: UInt64 {
         frameBufferLock.lock(); defer { frameBufferLock.unlock() }
         return generation
@@ -113,8 +130,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         // Bt479 command registers are unspecified at power-on; retain eight-bit boot colors.
         colorMapControlRegisters[0x83] = 0x02
         for index in 0..<256 {
-            if index < 8 { palette[index] = basicColors[index] }
-            else { let level = UInt32(index); palette[index] = level << 16 | level << 8 | level }
+            if index < 8 { paletteStorage[index] = basicColors[index] }
+            else { let level = UInt32(index); paletteStorage[index] = level << 16 | level << 8 | level }
         }
     }
 
@@ -149,12 +166,12 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 // VC1 indexed modes supply the two high address bits to LUT1.
                 let bank = (mode >> 2) & 3
                 let index = Int(frameBuffer[y * Self.screenWidth + x] & colorMapPixelMask)
-                pixels[y * Self.screenWidth + x] = 0xff00_0000 | palette[bank * 256 + index]
+                pixels[y * Self.screenWidth + x] = 0xff00_0000 | paletteStorage[bank * 256 + index]
                 let overlay = Int(overlayBuffer[y * Self.screenWidth + x])
                 if overlay != 0 {
                     // Captured AUXVIDEO_MAP=0x31 selects menu entries 0x311...0x313.
                     let base = (Int(registers[0x62]) << 4) & 0x3ff
-                    pixels[y * Self.screenWidth + x] = 0xff00_0000 | palette[base + overlay]
+                    pixels[y * Self.screenWidth + x] = 0xff00_0000 | paletteStorage[base + overlay]
                 }
             }
         }
@@ -172,7 +189,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let high = (ram[(address + 128) & 0x7fff] >> shift) & 1
                 let index = Int((low | high << 1) & colorMapControlRegisters[0x82])
                 if index != 0 {
-                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | palette[cursorPaletteBase + index]
+                    pixels[(top + row) * Self.screenWidth + left + column] = 0xff00_0000 | paletteStorage[cursorPaletteBase + index]
                 }
             }
         }
@@ -354,7 +371,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                     if functionSelect == 5 {
                         overlayPalette[colorMapWriteAddress & 15] = color
                     } else if bank < 4 {
-                        palette[bank * 256 + colorMapWriteAddress] = color
+                        paletteStorage[bank * 256 + colorMapWriteAddress] = color
                     }
                     generation &+= 1
                     colorMapWriteComponent = 0
@@ -396,7 +413,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 1, 5:
                 let bank = Int(colorMapControlRegisters[0x82] >> 4)
                 let entry = functionSelect == 5 ? overlayPalette[colorMapReadAddress & 15]
-                    : (bank < 4 ? palette[bank * 256 + colorMapReadAddress] : 0)
+                    : (bank < 4 ? paletteStorage[bank * 256 + colorMapReadAddress] : 0)
                 let component = UInt32((entry >> UInt32(16 - 8 * colorMapReadComponent)) & 0xff)
                 colorMapReadComponent += 1
                 if colorMapReadComponent == 3 { colorMapReadComponent = 0; colorMapReadAddress = (colorMapReadAddress + 1) & 0xff }
