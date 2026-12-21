@@ -36,7 +36,8 @@ usage: xiri [options]
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          It shows the boot PROM's text console only: IRIX cannot use it yet
-  --xs24-probe           headless trace of the PROM's GR2 accesses, stopping at the first unsupported one;
+  --xs24-probe           trace of GR2 accesses without a window, stopping at the first unsupported one;
+                         prints the first 4096 from the PROM and the first 4096 from later software;
                          defaults to 100M instructions
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
@@ -153,13 +154,12 @@ if configuration.usesExperimentalXS24 && !runsXS24Probe {
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
-          configuration.hasEntryGraphics, !showsWindow, screenshotPath == nil,
-          scheduledScreenshots.isEmpty, controlFilePath == nil else {
-        FileHandle.standardError.write("xiri: --xs24-probe requires --prom and cannot use --kernel, --no-graphics, --window, screenshots or --control\n".data(using: .utf8)!)
+          configuration.hasEntryGraphics, !showsWindow, controlFilePath == nil else {
+        FileHandle.standardError.write("xiri: --xs24-probe requires --prom and cannot use --kernel, --no-graphics, --window or --control\n".data(using: .utf8)!)
         exit(2)
     }
     if instructionLimit == .max { instructionLimit = 100_000_000 }
-    FileHandle.standardError.write("xiri: GR2 access probe; no window or screenshots\n".data(using: .utf8)!)
+    FileHandle.standardError.write("xiri: GR2 access probe; stops at the first unsupported access\n".data(using: .utf8)!)
 }
 
 
@@ -186,10 +186,24 @@ if let graphics = machine.expressGraphics, !runsXS24Probe {
 if let graphics = machine.expressGraphics, runsXS24Probe {
     machine.processor.recordsInstructionHistory = true
     var traceCount = 0
+    var systemSoftwareTraceCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
         guard let machine, machine.stopReason == nil else { return }
         // Supported accesses are printed up to a bound; the run continues, and
-        // the first unsupported access is always printed.
+        // the first unsupported access is always printed. Accesses made from
+        // outside the boot PROM (the standalone shell, the IRIX kernel) have a
+        // bound of their own, so they are seen after a long PROM trace.
+        let isFromBootPROM = (0xbfc0_0000..<0xbfc8_0000).contains(machine.processor.currentInstructionAddress)
+        if !isFromBootPROM && access.handled {
+            guard systemSoftwareTraceCount < 4096 else { return }
+            systemSoftwareTraceCount += 1
+            let value = access.value.map { String(format: "%016llx", $0) } ?? "unhandled"
+            FileHandle.standardError.write(String(format: "GR2 system software PC=%08x n=%llu %@%d phys=%08x value=%@\n",
+                machine.processor.currentInstructionAddress, machine.processor.executedInstructionCount,
+                access.wasWrite ? "W" : "R", access.byteCount, ExpressGraphics.physicalAddress + access.offset,
+                value).data(using: .utf8)!)
+            return
+        }
         guard !access.handled || traceCount < 4096 else { return }
         let value = access.value.map { String(format: "%016llx", $0) } ?? "unhandled"
         FileHandle.standardError.write(String(format: "GR2 PC=%08x n=%llu %@%d phys=%08x value=%@ handled=%d\n",

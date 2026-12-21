@@ -216,7 +216,8 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     }
 
     private func commandEngineRegisterOffset(offset: UInt32, byteCount: Int) -> UInt32? {
-        guard byteCount == 4, offset >= 0x0006_a000, offset < 0x0006_a084, offset & 3 == 0 else { return nil }
+        guard byteCount == 4, offset & 3 == 0,
+              (0x0006_a000..<0x0006_a084).contains(offset) || offset == 0x0006_b000 else { return nil }
         return offset - 0x0006_a000
     }
 

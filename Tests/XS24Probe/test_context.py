@@ -85,3 +85,17 @@ with tempfile.TemporaryDirectory(prefix="xiri-xs24-context-") as temporary:
     assert "unsupported-access CPU" not in output, output[-2000:]
     assert "instruction limit reached" in output, output[-2000:]
     print("PASS: supported-access trace bound stops printing, not the run")
+
+    # Code outside the PROM (here five instructions copied to RAM) has its own
+    # print bound and line format.
+    ram_program = [0x3c0abf06, 0x354ac000, 0x914b0000, 0x1000fffe, 0]
+    copier = [0x3c08a800, 0x35081000]                      # t0 = a8001000
+    for index, word in enumerate(ram_program):
+        copier += [0x3c090000 | word >> 16, 0x35290000 | word & 0xffff, 0xad090000 | index * 4]
+    copier += [0x01000008, 0]                              # jr t0
+    output = run(directory, copier, limit=20000)
+    assert output.count("GR2 system software PC=a8001008 ") == 4096, output[-2000:]
+    assert "R1 phys=1f06c000 value=000000000000000b" in output, output[-2000:]
+    assert output.count("GR2 PC=") == 0 and "unsupported-access CPU" not in output, output[-2000:]
+    assert "instruction limit reached" in output, output[-2000:]
+    print("PASS: accesses from outside the PROM are traced with their own bound")

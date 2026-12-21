@@ -72,9 +72,9 @@ final class ExpressGraphicsTests: XCTestCase {
         let bus = makeBus(graphics)
         var faults = [PhysicalBusFault]()
         bus.busFaultObserver = { faults.append($0) }
-        // A FIFO command before the microcode runs, HQ2 FIN1, and the unused
-        // space between the board's registers are not implemented here.
-        for offset: UInt32 in [0x40644, 0x6a048, 0x1f0000] {
+        // A FIFO command before the microcode runs, the HQ2 DMA data port, and
+        // the unused space between the board's registers are not implemented here.
+        for offset: UInt32 in [0x40644, 0x6a068, 0x1f0000] {
             XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
             XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 4, value: 1))
             XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
@@ -547,16 +547,15 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(accesses[1].value, 0x89ab_cdef)
         XCTAssertTrue(faults.isEmpty)
         accesses.removeAll()
-        // Upload does not enable execution or fake FIFO completion: the finish
-        // flags, DMA synchronisation, DMA port, interrupt register and command
-        // FIFO stay unsupported.
-        for offset: UInt32 in [0x6a048, 0x6a04c, 0x6a050, 0x6a068, 0x6a074, 0x40644] {
+        // Upload does not enable execution or fake FIFO completion: the DMA
+        // port, the interrupt register and the command FIFO stay unsupported.
+        for offset: UInt32 in [0x6a068, 0x6a074, 0x40644] {
             try bus.writeWord(0x1f00_0000 + offset, 1)
             XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
         }
-        XCTAssertEqual(accesses.count, 12)
+        XCTAssertEqual(accesses.count, 6)
         XCTAssertTrue(accesses.allSatisfy { !$0.handled })
-        XCTAssertEqual(faults.count, 12)
+        XCTAssertEqual(faults.count, 6)
         XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x89ab_cdef)
     }
 
@@ -636,6 +635,41 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(faults.count, 8)
         XCTAssertEqual(try bus.readWord(0x1f06_a040), version)
         XCTAssertEqual(try bus.readWord(0x1f06_a07c), 0xdead_beef)
+    }
+
+    func testFinishFlagsAndDMASynchronizationSourceShowInTheVersionRegister() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        let idleVersion: UInt32 = 2 << 23 | 0x2000
+        XCTAssertEqual(try bus.readWord(0x1f06_a040), idleVersion)
+        // Flag 1 in bit 2, flag 2 in bit 1, flag 3 in bit 0; flag 3's port
+        // is 0x1000 above the other registers.
+        for (port, versionBit): (UInt32, UInt32) in [(0x1f06_a048, 4), (0x1f06_a04c, 2), (0x1f06_b000, 1)] {
+            try bus.writeWord(port, 1)
+            XCTAssertEqual(try bus.readWord(port), 1)
+            XCTAssertEqual(try bus.readWord(0x1f06_a040), idleVersion | versionBit)
+            try bus.writeWord(port, 0)
+            XCTAssertEqual(try bus.readWord(port), 0)
+            XCTAssertEqual(try bus.readWord(0x1f06_a040), idleVersion)
+        }
+        // The DMA synchronisation source reads back in version bits 4...3.
+        for source: UInt32 in [1, 2, 3, 0] {
+            try bus.writeWord(0x1f06_a050, source)
+            XCTAssertEqual(try bus.readWord(0x1f06_a050), source)
+            XCTAssertEqual(try bus.readWord(0x1f06_a040), idleVersion | source << 3)
+        }
+        XCTAssertTrue(faults.isEmpty)
+        // Other values, widths and neighbours.
+        for port: UInt32 in [0x1f06_a048, 0x1f06_a04c, 0x1f06_b000] { try bus.writeWord(port, 2) }
+        try bus.writeWord(0x1f06_a050, 4)
+        try bus.writeByte(0x1f06_b000, 0)
+        try bus.writeWord(0x1f06_b004, 0)
+        XCTAssertThrowsError(try bus.readWord(0x1f06_affc))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_b000))
+        XCTAssertEqual(faults.count, 8)
+        XCTAssertEqual(try bus.readWord(0x1f06_a040), idleVersion)
     }
 
     func testGeometryMicrocodeLoadCommitsAndProgramCounterWriteReadsBack() throws {
