@@ -164,6 +164,9 @@ if let graphics = machine.expressGraphics {
     var traceCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
         guard let machine, machine.stopReason == nil else { return }
+        // Supported accesses are printed up to a bound; the run continues, and
+        // the first unsupported access is always printed.
+        guard !access.handled || traceCount < 4096 else { return }
         let value = access.value.map { String(format: "%016llx", $0) } ?? "unhandled"
         FileHandle.standardError.write(String(format: "GR2 PC=%08x n=%llu %@%d phys=%08x value=%@ handled=%d\n",
             machine.processor.currentInstructionAddress, machine.processor.executedInstructionCount,
@@ -185,8 +188,8 @@ if let graphics = machine.expressGraphics {
             }
             FileHandle.standardError.write(report.data(using: .utf8)!)
             machine.requestStop(reason: "XS24 probe: first unsupported GR2 access")
-        } else if traceCount >= 4096 {
-            machine.requestStop(reason: "XS24 probe: 4096-access trace limit")
+        } else if traceCount == 4096 {
+            FileHandle.standardError.write("GR2 4096-access trace limit: later supported accesses are not printed\n".data(using: .utf8)!)
         }
     }
 }

@@ -77,10 +77,11 @@ with tempfile.TemporaryDirectory(prefix="xiri-xs24-context-") as temporary:
     assert "instruction limit reached" in output, output
     print("PASS: default LG1 mode does not emit GR2 diagnostics")
 
-    # Repeated supported reads reach the existing trace bound, without a fault snapshot.
+    # Repeated supported reads reach the print bound; the run continues to its limit.
     repeated = [0x3c08bf06, 0x3508c000, 0x91090000, 0x1000fffe, 0]
     output = run(directory, repeated, limit=20000)
     assert output.count("GR2 PC=") == 4096, output[-2000:]
     assert "4096-access trace limit" in output, output[-2000:]
     assert "unsupported-access CPU" not in output, output[-2000:]
-    print("PASS: supported-access trace limit remains intact")
+    assert "instruction limit reached" in output, output[-2000:]
+    print("PASS: supported-access trace bound stops printing, not the run")

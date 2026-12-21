@@ -56,6 +56,12 @@ public final class ExpressGraphics: MemoryMappedDevice {
         if offset == Self.identificationOffset && byteCount == 4 {
             return 0xdead_beef
         }
+        if let (engine, word) = geometryEngineWindowWord(offset: offset, byteCount: byteCount) {
+            return UInt64(commandEngine.geometryEngines.readWindow(engine: engine, word: word))
+        }
+        if let registerOffset = commandEngineRegisterOffset(offset: offset, byteCount: byteCount) {
+            return commandEngine.readRegister(offset: registerOffset).map { UInt64($0) }
+        }
         // Provisional revision-4 profile, not a captured physical XS24 identity.
         // NetBSD grtworeg.h / grtwo.c: complemented board/backend revision,
         // RD1 bit 4 selects 24 planes, bit 5 indicates Z-buffer presence.
@@ -132,8 +138,30 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return (Int((offset - 0x0006_c100) >> 5), port)
     }
 
+    /// HQ2 registers at 0x6a000 and the eight GE7 windows at 0x68000, 0x400
+    /// apart. An XS24 carries one geometry engine. Word accesses only.
+    private(set) var commandEngine = ExpressGraphicsCommandEngine(installedGeometryEngineCount: 1)
+
+    private func geometryEngineWindowWord(offset: UInt32, byteCount: Int) -> (engine: Int, word: Int)? {
+        guard byteCount == 4, offset >= 0x0006_8000, offset < 0x0006_a000, offset & 3 == 0 else { return nil }
+        return (Int((offset - 0x0006_8000) >> 10), Int((offset >> 2) & 0xff))
+    }
+
+    private func commandEngineRegisterOffset(offset: UInt32, byteCount: Int) -> UInt32? {
+        guard byteCount == 4, offset >= 0x0006_a000, offset < 0x0006_a084, offset & 3 == 0 else { return nil }
+        return offset - 0x0006_a000
+    }
+
     // Only documented values are accepted; anything else stays unsupported.
     private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if let (engine, word) = geometryEngineWindowWord(offset: offset, byteCount: byteCount) {
+            commandEngine.geometryEngines.writeWindow(engine: engine, word: word,
+                                                      value: UInt32(truncatingIfNeeded: value))
+            return true
+        }
+        if let registerOffset = commandEngineRegisterOffset(offset: offset, byteCount: byteCount) {
+            return commandEngine.writeRegister(offset: registerOffset, value: UInt32(truncatingIfNeeded: value))
+        }
         if let (controller, port) = colorMappingControllerPort(offset: offset) {
             guard controller == 5 else {
                 return colorMappingControllers[controller].write(port: port, byteCount: byteCount, value: value)

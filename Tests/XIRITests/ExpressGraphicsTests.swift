@@ -493,7 +493,7 @@ final class ExpressGraphicsTests: XCTestCase {
             }
         }
         for offset: UInt32 in [0x5fffc, 0x5ffff, 0x60001, 0x60002, 0x60003,
-                               0x67ffd, 0x67ffe, 0x67fff, 0x68000, 0x680fc, .max] {
+                               0x67ffd, 0x67ffe, 0x67fff, .max] {
             XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
             XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 4, value: .max))
         }
@@ -518,8 +518,10 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(accesses[1].value, 0x89ab_cdef)
         XCTAssertTrue(faults.isEmpty)
         accesses.removeAll()
-        // Upload does not enable execution or fake FIFO completion.
-        for offset: UInt32 in [0x68000, 0x6a000, 0x6a048, 0x6a064, 0x6a078, 0x40644] {
+        // Upload does not enable execution or fake FIFO completion: the finish
+        // flags, DMA synchronisation, DMA port, interrupt register and command
+        // FIFO stay unsupported.
+        for offset: UInt32 in [0x6a048, 0x6a04c, 0x6a050, 0x6a068, 0x6a074, 0x40644] {
             try bus.writeWord(0x1f00_0000 + offset, 1)
             XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
         }
@@ -527,6 +529,123 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertTrue(accesses.allSatisfy { !$0.handled })
         XCTAssertEqual(faults.count, 12)
         XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x89ab_cdef)
+    }
+
+    func testGeometryEngineCountAndRevisionProbesFindOneEngine() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        let patterns: [(word: UInt32, value: UInt32)] = [(0, 0x1f1f_1f1f), (31, 0x2e2e_2e2e), (63, 0x3d3d_3d3d),
+                                                         (95, 0x4c4c_4c4c), (127, 0x5b5b_5b5b)]
+        // The count probe: only installed engines keep the five patterns.
+        var highestEngineKeepingPatterns = 0
+        for engine: UInt32 in 0..<8 {
+            let window = 0x1f06_8000 + engine * 0x400
+            for pattern in patterns { try bus.writeWord(window + pattern.word * 4, pattern.value) }
+            if try patterns.allSatisfy({ try bus.readWord(window + $0.word * 4) == $0.value }) {
+                highestEngineKeepingPatterns = Int(engine)
+            } else {
+                for pattern in patterns { XCTAssertEqual(try bus.readWord(window + pattern.word * 4), 0) }
+            }
+        }
+        XCTAssertEqual(highestEngineKeepingPatterns + 1, 1)
+        // The revision probe: clear window word 0xfd, then bits 7...5.
+        try bus.writeWord(0x1f06_83f4, 0)
+        XCTAssertEqual((try bus.readWord(0x1f06_83f4) & 0xff) >> 5, 1)
+        try bus.writeWord(0x1f06_83f4, 0xffff_ffff)
+        XCTAssertEqual(try bus.readWord(0x1f06_83f4), 0x3f)
+        XCTAssertEqual(try bus.readWord(0x1f06_87f4), 0)
+        // Every other word of the first window is plain memory.
+        for word: UInt32 in [1, 0x3f, 0xf7, 0xfc, 0xfe, 0xff] {
+            try bus.writeWord(0x1f06_8000 + word * 4, 0xa5a5_0000 | word)
+            XCTAssertEqual(try bus.readWord(0x1f06_8000 + word * 4), 0xa5a5_0000 | word)
+        }
+        XCTAssertTrue(faults.isEmpty)
+        for width in [1, 2, 8] {
+            XCTAssertNil(graphics.readRegister(offset: 0x68000, byteCount: width))
+            XCTAssertFalse(graphics.writeRegister(offset: 0x68000, byteCount: width, value: 0))
+        }
+        XCTAssertNil(graphics.readRegister(offset: 0x68002, byteCount: 4))
+        XCTAssertEqual(try bus.readWord(0x1f06_8000), 0x1f1f_1f1f)
+    }
+
+    func testCommandEngineConfigurationRegistersAndStatus() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        // What the -005 PROM writes after counting one geometry engine.
+        let configuration: [(address: UInt32, value: UInt32)] = [
+            (0x1f06_a044, 1), (0x1f06_a080, 0x10), (0x1f06_a054, 0x64),
+            (0x1f06_a058, 0x0a), (0x1f06_a05c, 0x28), (0x1f06_a060, 1)]
+        for register in configuration { try bus.writeWord(register.address, register.value) }
+        for register in configuration { XCTAssertEqual(try bus.readWord(register.address), register.value) }
+        for index: UInt32 in 0..<16 { try bus.writeWord(0x1f06_a000 + index * 4, 0x8000_0288 + index) }
+        for index: UInt32 in 0..<16 {
+            XCTAssertEqual(try bus.readWord(0x1f06_a000 + index * 4), 0x8000_0288 + index)
+        }
+        XCTAssertEqual(graphics.commandEngine.attributeJumpTable, (0..<16).map { 0x8000_0288 + UInt32($0) })
+        // Revision 2 in bits 31...23, command FIFO at its low watermark, no finish flags.
+        let version = try bus.readWord(0x1f06_a040)
+        XCTAssertEqual(version >> 23, 2)
+        XCTAssertEqual(version & 0x007f_ffff, 0x2000)
+        XCTAssertEqual(try bus.readWord(0x1f06_a06c), 0x0002_0000)
+        XCTAssertFalse(graphics.commandEngine.microcodeReleased)
+        try bus.writeWord(0x1f06_a078, 0)
+        XCTAssertTrue(graphics.commandEngine.microcodeReleased)
+        XCTAssertTrue(faults.isEmpty)
+        // Read-only, write-only and narrower accesses.
+        try bus.writeWord(0x1f06_a040, 0)
+        try bus.writeWord(0x1f06_a06c, 0)
+        try bus.writeWord(0x1f06_a070, 0x1_0000)
+        try bus.writeByte(0x1f06_a044, 1)
+        try bus.writeHalfword(0x1f06_a000, 1)
+        XCTAssertThrowsError(try bus.readWord(0x1f06_a078))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_a040))
+        XCTAssertThrowsError(try bus.readWord(0x1f06_a084))
+        XCTAssertEqual(faults.count, 8)
+        XCTAssertEqual(try bus.readWord(0x1f06_a040), version)
+        XCTAssertEqual(try bus.readWord(0x1f06_a07c), 0xdead_beef)
+    }
+
+    func testGeometryMicrocodeLoadCommitsAndProgramCounterWriteReadsBack() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func microword(_ programCounter: UInt32) -> [UInt32] {
+            (0..<5).map { 0xf000_0000 | programCounter << 8 | UInt32($0) ^ (programCounter &* 0x0101_0101) }
+        }
+        let programCounters: [UInt32] = [0, 1, 0x0a, 0x7fff, 0x8000, 0xffff]
+        for programCounter in programCounters {
+            let words = microword(programCounter)
+            try bus.writeWord(0x1f06_a070, programCounter)
+            for stagingIndex: UInt32 in 0..<4 {
+                try bus.writeWord(0x1f06_83e0 + stagingIndex * 4, words[Int(stagingIndex)])
+            }
+            try bus.writeWord(0x1f06_a064, words[4])
+        }
+        // Disturb the staging registers; a program counter write restores them.
+        for stagingIndex: UInt32 in 0..<4 { try bus.writeWord(0x1f06_83e0 + stagingIndex * 4, 0) }
+        for programCounter in programCounters.reversed() {
+            let words = microword(programCounter)
+            try bus.writeWord(0x1f06_a070, programCounter)
+            XCTAssertEqual(try bus.readWord(0x1f06_a070), programCounter)
+            XCTAssertEqual(try bus.readWord(0x1f06_a06c), 0x0002_0000 | programCounter)
+            XCTAssertEqual(try bus.readWord(0x1f06_a064), words[4] & 0x03df_ffff)
+            for stagingIndex: UInt32 in 0..<4 {
+                XCTAssertEqual(try bus.readWord(0x1f06_83e0 + stagingIndex * 4), words[Int(stagingIndex)])
+            }
+        }
+        // A program counter nothing was loaded at reads back zero.
+        try bus.writeWord(0x1f06_a070, 2)
+        XCTAssertEqual(try bus.readWord(0x1f06_a064), 0)
+        for stagingIndex: UInt32 in 0..<4 { XCTAssertEqual(try bus.readWord(0x1f06_83e0 + stagingIndex * 4), 0) }
+        XCTAssertTrue(faults.isEmpty)
+        // Neither microcode store disturbs the other or the shared memory.
+        XCTAssertEqual(try bus.readWord(0x1f06_0000), 0)
+        XCTAssertEqual(try bus.readWord(0x1f00_0000), 0)
     }
 
     func testInstancesDoNotShareMemory() {

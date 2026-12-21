@@ -3,8 +3,8 @@
 // swiftc -I .build/release -I .build/release/Modules Tests/XS24Probe/replay_hq2.swift \
 //   .build/release/libXIRI.a -o /tmp/xiri-replay-hq2
 // Run: /tmp/xiri-replay-hq2 indigo_r4400/ip20prom.070-8116-005.bin
-// Synthetic records exercise storage only. The loop entry skips the routine's
-// unsupported control setup explicitly; the full-entry case must stop there.
+// Synthetic records exercise storage only. The full-entry case runs the
+// routine's sixteen-word setup into the production attribute jump registers.
 import Foundation
 import XIRI
 
@@ -119,29 +119,23 @@ func replaySetup(_ name: String, values: [UInt32], rejectAt: Int? = nil,
                 "setup failed to reach boundary")
         if !validHeader { require(cpu.readGeneralRegister(2) == 0, "invalid header returned success") }
     }
-    // Independently send every requested write through the production bus.
-    // Reject all sixteen, preserve existing microcode and never fake readback.
+    // Independently send every requested write through the production bus:
+    // all sixteen are stored and read back, and the microcode is untouched.
     let graphics = ExpressGraphics()
     let productionBus = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
     productionBus.attachDevice(graphics, physicalStart: 0x1f000000, length: 0x00400000,
-                               name: "unchanged production control rejection")
+                               name: "production attribute jump registers")
     try productionBus.writeWord(0x1f060000, 0x89abcdef)
     var rejected = 0
-    var observed = 0
     productionBus.busFaultObserver = { _ in rejected += 1 }
-    graphics.registerAccessHandler = {
-        require(!$0.handled && $0.wasWrite && $0.byteCount == 4, "production accepted setup")
-        observed += 1
-    }
     for (i, value) in values.enumerated() {
         try productionBus.writeWord(0x1f06a000 + UInt32(i) * 4, value)
     }
-    require(rejected == 16 && observed == 16, "missing production setup rejection")
-    graphics.registerAccessHandler = nil
-    for i: UInt32 in 0..<16 {
-        require(graphics.readRegister(offset: 0x6a000 + i * 4, byteCount: 4) == nil,
-                "production fabricated setup readback")
+    for (i, value) in values.enumerated() {
+        require(try productionBus.readWord(0x1f06a000 + UInt32(i) * 4) == value,
+                "production lost a setup word")
     }
+    require(rejected == 0, "production rejected setup")
     require(try productionBus.readWord(0x1f060000) == 0x89abcdef, "setup changed microcode")
     print("PASS setup \(name): writes=\(count) instructions=\(cpu.executedInstructionCount); trace only")
 }
@@ -155,12 +149,12 @@ for i in 0..<16 { try replaySetup("reject-\(i)", values: setupValues, rejectAt: 
 
 func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
             fullEntry: Bool = false, validHeader: Bool = true,
-            corruptReadback: Bool = false, expectedFault: UInt32? = nil) throws {
+            corruptReadback: Bool = false) throws {
     let memory = PhysicalAddressSpace(mainMemorySizeInBytes: 4 << 20)
     memory.installBootPROMImage(image)
     let graphics = ExpressGraphics()
     memory.attachDevice(graphics, physicalStart: 0x1f000000, length: 0x00400000,
-                        name: "production HQ2 storage, unsupported controls unchanged")
+                        name: "production HQ2 storage and attribute jump registers")
     let cpu = MIPSProcessor(physicalAddressSpace: memory)
     cpu.cp0Status = 0
     let base: UInt32 = 0x08001000
@@ -196,7 +190,6 @@ func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
     }
     var faults: [PhysicalBusFault] = []
     memory.busFaultObserver = { faults.append($0) }
-    var faultPC: UInt32 = 0
     var corrupted = false
     while cpu.programCounter != 0xa8020000 && cpu.executedInstructionCount < 600000 {
         require((0xbfc11f78..<0xbfc120a0).contains(cpu.programCounter), "\(name): escaped routine")
@@ -213,28 +206,9 @@ func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
             }
             corrupted = true
         }
-        let pc = cpu.programCounter
         cpu.executeInstructions(1)
-        if !faults.isEmpty {
-            faultPC = pc
-            break // Unsupported posted stores must not be silently continued.
-        }
+        if !faults.isEmpty { break } // Unsupported posted stores must not be silently continued.
         require(cpu.cp0Cause == 0, "\(name): CPU exception")
-    }
-    if let expectedFault {
-        require(faults.count == 1 && accesses.count == 1, "\(name): unexpected fault/access count")
-        require(accesses[0] == Access(offset: expectedFault, width: 4,
-            value: fullEntry ? 0x13570000 : UInt64(records[0].value), write: true, handled: false),
-            "\(name): wrong unsupported access")
-        require(faultPC == (fullEntry ? 0xbfc11fbc : 0xbfc1200c), "\(name): wrong fault PC")
-        require(cpu.cp0Cause == 0, "\(name): posted write unexpectedly raised CPU exception")
-        graphics.registerAccessHandler = nil
-        for i: UInt32 in 0..<8192 {
-            require(graphics.readRegister(offset: 0x60000 + i * 4, byteCount: 4) == 0,
-                    "\(name): unsupported write altered HQ2 storage")
-        }
-        print(String(format: "PASS %@: stopped at unsupported W4 offset=%08x PC=%08x", name, expectedFault, faultPC))
-        return
     }
     require(faults.isEmpty && cpu.programCounter == 0xa8020000, "\(name): fault or budget exhausted")
     require(cpu.readGeneralRegister(29) == 0xffffffffa8030000, "\(name): stack changed")
@@ -242,6 +216,12 @@ func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
     var final = [UInt32](repeating: 0, count: 8192)
     var mismatches: UInt64 = 0
     if validHeader {
+        if fullEntry {
+            for i: UInt32 in 0..<16 {
+                expected.append(Access(offset: 0x6a000 + i * 4, width: 4,
+                                       value: UInt64(0x13570000 | i), write: true, handled: true))
+            }
+        }
         for record in records {
             final[Int(record.index)] = record.value
             expected.append(Access(offset: 0x60000 + UInt32(record.index) * 4, width: 4,
@@ -265,6 +245,11 @@ func replay(_ name: String, records: [Record], strideField: UInt16 = 2,
         require(graphics.readRegister(offset: 0x60000 + UInt32(i) * 4, byteCount: 4) == UInt64(final[i]),
                 "\(name): final storage/sentinel mismatch at \(i)")
     }
+    for i: UInt32 in 0..<16 {
+        require(graphics.readRegister(offset: 0x6a000 + i * 4, byteCount: 4)
+                    == (fullEntry && validHeader ? UInt64(0x13570000 | i) : 0),
+                "\(name): attribute jump register \(i) mismatch")
+    }
     print("PASS \(name): records=\(records.count) instructions=\(cpu.executedInstructionCount) mismatches=\(mismatches) return=\(cpu.readGeneralRegister(2))")
 }
 
@@ -281,6 +266,5 @@ try replay("all-words", records: (0..<8192).map {
 try replay("duplicate-index-mismatch", records: [Record(index: 17, value: 1), Record(index: 17, value: 2)])
 try replay("injected-readback-mismatch", records: sparse, corruptReadback: true)
 try replay("invalid-header", records: sparse, fullEntry: true, validHeader: false)
-try replay("full-entry-control-rejection", records: sparse, fullEntry: true, expectedFault: 0x6a000)
-try replay("GE7-boundary-rejection", records: [Record(index: 8192, value: 0x12345678)], expectedFault: 0x68000)
-print("Eleven isolated uploader cases passed; no control effects, HQ2 execution or boot validated.")
+try replay("full-entry-with-setup", records: sparse, fullEntry: true)
+print("Ten isolated uploader cases passed; no HQ2 execution or boot validated.")
