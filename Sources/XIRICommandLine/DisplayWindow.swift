@@ -148,9 +148,11 @@ final class DisplayWindowController: NSObject, NSWindowDelegate {
         window.makeFirstResponder(screenView)
         NotificationCenter.default.addObserver(screenView, selector: #selector(IndigoScreenView.releaseMouseCapture),
                                                name: NSApplication.willTerminateNotification, object: nil)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             self?.screenView.refreshIfChanged()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
     }
 
     func windowDidResignKey(_ notification: Notification) {
