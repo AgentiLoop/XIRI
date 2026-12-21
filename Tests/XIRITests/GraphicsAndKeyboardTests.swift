@@ -286,10 +286,33 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         let controller = SerialCommunicationsController()
         controller.channelB.enqueueMouseMovement(deltaX: 300, deltaY: -260, left: true, middle: false, right: true)
         XCTAssertEqual(controller.channelB.hostInputQueue,
-            [0x82, 127, 129, 0, 0, 0x82, 127, 129, 0, 0, 0x82, 46, 250, 0, 0])
+            [0x82, 127, 136, 0, 0, 0x82, 127, 136, 0, 0, 0x82, 46, 236, 0, 0])
         controller.channelB.enqueueMouseMovement(deltaX: -128, deltaY: 128, left: false, middle: false, right: false)
         XCTAssertEqual(Array(controller.channelB.hostInputQueue.suffix(10)),
-            [0x87, 129, 127, 0, 0, 0x87, 255, 1, 0, 0])
+            [0x87, 136, 127, 0, 0, 0x87, 248, 1, 0, 0])
+    }
+
+    func testMouseMotionNeverEncodesPacketHeadersAsData() {
+        // IRIX mouse(7): sync is 10000LMR. A payload in 0x80...0x87
+        // resynchronizes the receiver instead of delivering signed motion.
+        for delta in -512...512 {
+            for pressed in 0..<8 {
+                let controller = SerialCommunicationsController()
+                controller.channelB.enqueueMouseMovement(deltaX: delta, deltaY: -delta,
+                    left: pressed & 4 != 0, middle: pressed & 2 != 0, right: pressed & 1 != 0)
+                let bytes = controller.channelB.hostInputQueue
+                XCTAssertEqual(bytes.count % 5, 0)
+                var x = 0, y = 0
+                for start in stride(from: 0, to: bytes.count, by: 5) {
+                    XCTAssertEqual(bytes[start], UInt8(0x87 ^ pressed))
+                    for index in 1...4 { XCTAssertNotEqual(bytes[start + index] & 0xf8, 0x80) }
+                    x += Int(Int8(bitPattern: bytes[start + 1])) + Int(Int8(bitPattern: bytes[start + 3]))
+                    y += Int(Int8(bitPattern: bytes[start + 2])) + Int(Int8(bitPattern: bytes[start + 4]))
+                }
+                XCTAssertEqual(x, delta)
+                XCTAssertEqual(y, -delta)
+            }
+        }
     }
 
     func testMousePacketArrivesThroughChannelBWithReceiveInterrupts() {
