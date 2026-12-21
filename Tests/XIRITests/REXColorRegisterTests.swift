@@ -63,7 +63,7 @@ final class REXColorRegisterTests: XCTestCase {
         write(graphics, 0x0c, 0)
         write(graphics, 0x1c, 0)
         write(graphics, 0x84, 1)
-        write(graphics, 0x800, 1)
+        write(graphics, 0x800, 0x3000_0001)
         XCTAssertEqual(Array(graphics.frameBuffer.prefix(3)), [7, 7, 0])
     }
 }

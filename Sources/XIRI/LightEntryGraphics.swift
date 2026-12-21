@@ -408,6 +408,33 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         return drawsOverlay ? overlayBuffer[index] : frameBuffer[index]
     }
 
+    // NetBSD lightreg.h defines source-copy as 0x30000000. The remaining
+    // high-nibble encodings follow the standard 16-operation raster truth table;
+    // their mapping to LG1 is a model assumption, not hardware-verified.
+    func rasterPixel(_ x: Int, _ y: Int, _ source: UInt8) {
+        let destination = pixel(x, y)
+        let result: UInt8
+        switch commandRegister >> 28 {
+        case 0: result = 0
+        case 1: result = source & destination
+        case 2: result = source & ~destination
+        case 3: result = source
+        case 4: result = ~source & destination
+        case 5: result = destination
+        case 6: result = source ^ destination
+        case 7: result = source | destination
+        case 8: result = ~(source | destination)
+        case 9: result = ~(source ^ destination)
+        case 10: result = ~destination
+        case 11: result = source | ~destination
+        case 12: result = ~source
+        case 13: result = ~source | destination
+        case 14: result = ~(source & destination)
+        default: result = 0xff
+        }
+        plot(x, y, result)
+    }
+
     func executeCommand(triggeredByRegister register: UInt32, value: UInt32?) {
         let opcode = commandRegister & 7
         guard opcode == 1 || opcode == 3 else { return }
@@ -453,7 +480,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let x = patternColumnX + index * xStep
                 let shift = UInt32(24 - (index % count) * 8)
                 if let word {
-                    plot(x, patternRowY, UInt8(truncatingIfNeeded: word >> shift))
+                    rasterPixel(x, patternRowY, UInt8(truncatingIfNeeded: word >> shift))
                 } else {
                     loaded |= UInt32(pixel(x, patternRowY)) << shift
                 }
@@ -474,7 +501,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         for y in rowRange where y >= 0 && y < LightEntryGraphics.screenHeight {
             let clampedLeft = max(0, leftColumn), clampedRight = min(LightEntryGraphics.screenWidth - 1, rightColumn)
             guard clampedLeft <= clampedRight else { continue }
-            for x in clampedLeft...clampedRight { plot(x, y, foregroundColorIndex) }
+            for x in clampedLeft...clampedRight { rasterPixel(x, y, foregroundColorIndex) }
         }
     }
 
@@ -483,7 +510,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         let rowRange = yStart <= lastRow ? Array(yStart...lastRow) : Array((lastRow...yStart).reversed())
         let columns = xStart <= xEnd ? Array(xStart...xEnd) : Array((xEnd...xStart).reversed())
         for y in rowRange {
-            for x in columns { plot(x, y, pixel(x + sourceOffsetX, y + sourceOffsetY)) }
+            for x in columns { rasterPixel(x, y, pixel(x + sourceOffsetX, y + sourceOffsetY)) }
         }
     }
 
@@ -507,8 +534,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         guard spanWidth > 0 else { return }
         for column in 0..<spanWidth {
             let bitIsSet = (pattern >> UInt32(31 - column)) & 1 != 0
-            if bitIsSet { plot(patternColumnX + column, patternRowY, foregroundColorIndex) }
-            else if opaque { plot(patternColumnX + column, patternRowY, backgroundColorIndex) }
+            if bitIsSet { rasterPixel(patternColumnX + column, patternRowY, foregroundColorIndex) }
+            else if opaque { rasterPixel(patternColumnX + column, patternRowY, backgroundColorIndex) }
         }
         patternColumnX += spanWidth
         let wordEndsRow = (commandRegister & 0x8) != 0 && patternColumnX > xEnd

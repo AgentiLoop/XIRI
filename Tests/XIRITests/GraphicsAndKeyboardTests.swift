@@ -34,7 +34,7 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         write(graphics, 0x1c, 0); write(graphics, 0x88, 1)
         write(graphics, 0x0c, 0); write(graphics, 0x84, 7)
         write(graphics, 0x38, 7); write(graphics, 0x5c, 4)
-        write(graphics, 0x00, 0x1 | 0x400 | 0x20 | 0x80 | 0x100 | 0x8 | 0x10 | 0x800000)
+        write(graphics, 0x00, 0x3000_0000 | 0x1 | 0x400 | 0x20 | 0x80 | 0x100 | 0x8 | 0x10 | 0x800000)
         write(graphics, 0x800 + 0x60, 0x8100_0000)   // row 0: pixels 0 and 7
         write(graphics, 0x800 + 0x60, 0x0000_0000)   // row 1: background
         XCTAssertEqual(Array(graphics.frameBuffer[0..<8]), [7, 4, 4, 4, 4, 4, 4, 7])
@@ -227,7 +227,7 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         write(graphics, 0x870, 0x0001_0203)
         write(graphics, 0x0c, 3); write(graphics, 0x84, 0)
         write(graphics, 0x08, 0x2303_0000)
-        write(graphics, 0x00, 0x80329)
+        write(graphics, 0x00, 0x3008_0329)
         write(graphics, 0x834, 0x0000_0000)
         write(graphics, 0x0c, 0); write(graphics, 0x84, 3)
         write(graphics, 0x00, 0x3020_0023)
@@ -235,7 +235,7 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(read(graphics, 0x70), 0x0001_0203)
         XCTAssertEqual(graphics.frameBuffer, desktop)
         write(graphics, 0x0c, 19); write(graphics, 0x84, 16)
-        write(graphics, 0x00, 0x80329)
+        write(graphics, 0x00, 0x3008_0329)
         write(graphics, 0x834, 0xfff0_0000)
         write(graphics, 0x0c, 16); write(graphics, 0x84, 19)
         write(graphics, 0x00, 0x3020_0023)
