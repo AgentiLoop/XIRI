@@ -110,6 +110,17 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
     /// Local 1 bit 7: vertical retrace of the graphics board (GIO interrupt 2).
     public static let verticalRetraceLocalOneBit: UInt8 = 0x80
     static let verticalRetraceEnableBit: UInt8 = 0x08
+    /// Mappable status bit 0: the vertical status level of an Express graphics
+    /// board, low during vertical blanking. The IP20 -005 PROM waits at
+    /// 0xbfc068f4...0xbfc06914 for this bit to read 0 and then 1 before it
+    /// goes on to the board's colour maps. The same wait on the Indigo2's
+    /// signal is described in techomancer/gr2 GR2.h ("Vertical status level").
+    public static let graphicsVerticalStatusMappableBit: UInt8 = 0x01
+
+    public func setGraphicsVerticalStatusLevel(isHigh: Bool) {
+        if isHigh { mappableStatus |= InterruptControllerAndIntervalTimer.graphicsVerticalStatusMappableBit }
+        else { mappableStatus &= ~InterruptControllerAndIntervalTimer.graphicsVerticalStatusMappableBit }
+    }
 
     /// The graphics board reached vertical blanking; latched while armed.
     public func signalVerticalRetrace() {

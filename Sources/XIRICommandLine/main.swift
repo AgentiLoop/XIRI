@@ -403,6 +403,7 @@ func runEmulationAndReport() {
         for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {
             report += String(format: "  REX command %08x executed %d times\n", command, count)
         }
+        if let graphics = machine.expressGraphics { report += graphics.diagnosticSummary }
         FileHandle.standardError.write(report.data(using: .utf8)!)
     }
     for request in memoryDumpRequests {

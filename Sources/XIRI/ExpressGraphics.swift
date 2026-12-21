@@ -6,11 +6,48 @@
 // here are a model assumption awaiting real-board/PROM validation.
 // Unknown registers deliberately fail instead of pretending commands finish.
 
-public final class ExpressGraphics: MemoryMappedDevice {
+public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     public static let physicalAddress: UInt32 = 0x1f00_0000
     public static let graphicsSlotLength: UInt32 = 0x0040_0000
     public static let sharedMemorySize: UInt32 = 0x0002_0000
     public static let identificationOffset: UInt32 = 0x0006_a07c
+
+    // MARK: Vertical timing
+    // Sixty frames a second, as the LG1 model. The 60 Hz format the PROM
+    // programs has 1065 lines a frame of which 1025 carry the picture
+    // (techomancer/iris clanker/gr2/video-timing-from-vc1-tables.md), so
+    // vertical blanking lasts 40 of every 1065 lines. The timing tables
+    // themselves are not evaluated. The generator runs once the VC1 is out of
+    // reset with system control bit 1 clear, and raises the retrace interrupt
+    // while bit 0 is clear as well (both active low, NetBSD grtworeg.h).
+    static let instructionsPerFrame = LightEntryGraphics.instructionsPerFrame
+    static let instructionsPerVerticalBlanking = instructionsPerFrame * 40 / 1065
+    /// Called with false when vertical blanking starts and true when it ends.
+    public var verticalStatusLevelHandler: ((Bool) -> Void)?
+    /// Called at the start of vertical blanking while the interrupt is enabled.
+    public var verticalRetraceHandler: (() -> Void)?
+    public private(set) var verticalRetraceCount: UInt64 = 0
+    private var nextVerticalBlankingInstructionCount = ExpressGraphics.instructionsPerFrame
+    private var verticalBlankingEndInstructionCount: UInt64?
+
+    public func advanceEmulatedTime(toInstructionCount currentInstructionCount: UInt64) {
+        if let blankingEnd = verticalBlankingEndInstructionCount {
+            guard currentInstructionCount >= blankingEnd else { return }
+            verticalBlankingEndInstructionCount = nil
+            verticalStatusLevelHandler?(true)
+        }
+        guard currentInstructionCount >= nextVerticalBlankingInstructionCount else { return }
+        nextVerticalBlankingInstructionCount += ExpressGraphics.instructionsPerFrame
+        if nextVerticalBlankingInstructionCount <= currentInstructionCount {
+            nextVerticalBlankingInstructionCount = currentInstructionCount + ExpressGraphics.instructionsPerFrame
+        }
+        guard !videoControllerResetAsserted, videoTimingController.systemControl & 0x02 == 0 else { return }
+        verticalBlankingEndInstructionCount = currentInstructionCount + ExpressGraphics.instructionsPerVerticalBlanking
+        verticalStatusLevelHandler?(false)
+        guard videoTimingController.systemControl & 0x01 == 0 else { return }
+        verticalRetraceCount &+= 1
+        verticalRetraceHandler?()
+    }
 
     private var sharedMemory = [UInt8](repeating: 0, count: Int(sharedMemorySize))
     // Provisional aperture ending before GE7; storage only, not HQ2 execution.
@@ -152,8 +189,52 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return offset - 0x0006_a000
     }
 
+    /// Command FIFO at 0x40000: the word address written names the command.
+    /// Only the boot PROM's text console commands are carried out.
+    private(set) var frameBuffer = ExpressGraphicsFrameBuffer()
+    private(set) var textportCommandInterpreter = ExpressGraphicsTextportCommandInterpreter()
+
+    private func commandFIFOWordIndex(offset: UInt32, byteCount: Int) -> UInt32? {
+        guard byteCount == 4, offset >= 0x0004_0000, offset < 0x0006_0000, offset & 3 == 0 else { return nil }
+        return (offset - 0x0004_0000) / 4
+    }
+
+    // Board state for `--dump-state`; read on the emulation thread.
+    public var diagnosticSummary: String {
+        var summary = "GR2 configuration=" + (boardConfiguration.map { String(format: "%02x", $0) } ?? "none")
+        summary += " videoControllerReset=\(videoControllerResetAsserted ? "asserted" : "released")"
+        summary += " clock=" + (clockProgram.map { $0.map { String(format: "%02x", $0) }.joined(separator: " ") } ?? "none")
+        summary += String(format: "\n  VC1 systemControl=%02x address=%04x", videoTimingController.systemControl,
+                          videoTimingController.addressPointer)
+        for (name, channel) in zip(["red", "green", "blue"], colorChannels) {
+            summary += String(format: "\n  Bt457 %@ readMask=%02x command=%02x", name, channel.readMask, channel.commandRegister)
+        }
+        let firstColorMapper = colorMappingControllers[0]
+        summary += String(format: "\n  XMAP5 mode[0]=%08x textport colours:", firstColorMapper.displayModes[0])
+        for index in 0x1000..<0x1008 { summary += String(format: " %06x", firstColorMapper.colorLookupTable[index]) }
+        summary += "\n  HQ2 microcode \(commandEngine.microcodeReleased ? "released" : "stalled")"
+        summary += " textport colour=\(textportCommandInterpreter.currentColorIndex)"
+        summary += " position=(\(textportCommandInterpreter.characterPositionX), \(textportCommandInterpreter.characterPositionY))"
+        for (command, count) in textportCommandInterpreter.completedCommandCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            summary += "\n  textport command \(command.rawValue) (\(command)) completed \(count) times"
+        }
+        var pixelCountsByColorIndex = [UInt32: Int]()
+        for pixelWord in frameBuffer.pixelWords { pixelCountsByColorIndex[pixelWord & 0x00ff_ffff, default: 0] += 1 }
+        for (pixelPlanes, count) in pixelCountsByColorIndex.sorted(by: { $0.value > $1.value }).prefix(8) {
+            summary += String(format: "\n  frame buffer pixel planes %06x: %d pixels", pixelPlanes, count)
+        }
+        return summary + "\n"
+    }
+
     // Only documented values are accepted; anything else stays unsupported.
     private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if let fifoWordIndex = commandFIFOWordIndex(offset: offset, byteCount: byteCount) {
+            // Nothing takes commands until the microcode has been released.
+            guard commandEngine.microcodeReleased else { return false }
+            return textportCommandInterpreter.receive(fifoWordIndex: fifoWordIndex,
+                                                      value: UInt32(truncatingIfNeeded: value),
+                                                      frameBuffer: &frameBuffer)
+        }
         if let (engine, word) = geometryEngineWindowWord(offset: offset, byteCount: byteCount) {
             commandEngine.geometryEngines.writeWindow(engine: engine, word: word,
                                                       value: UInt32(truncatingIfNeeded: value))

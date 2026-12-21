@@ -648,6 +648,308 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(try bus.readWord(0x1f00_0000), 0)
     }
 
+    // MARK: Command FIFO and text console drawing
+
+    private func sendCommand(_ bus: PhysicalAddressSpace, _ command: UInt32, _ arguments: [Int32],
+                             dataWord: UInt32 = 0) throws {
+        try bus.writeWord(0x1f04_0000 + command * 4, UInt32(bitPattern: arguments[0]))
+        for argument in arguments.dropFirst() {
+            try bus.writeWord(0x1f04_0000 + dataWord * 4, UInt32(bitPattern: argument))
+        }
+    }
+
+    func testTextportCommandsWaitForReleasedMicrocodeThenFillBoxesAndPoints() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        try bus.writeWord(0x1f04_0644, 1)
+        XCTAssertEqual(faults.count, 1)
+        XCTAssertNil(graphics.textportCommandInterpreter.initializationArgument)
+        faults.removeAll()
+        try bus.writeWord(0x1f06_a078, 0)
+        try sendCommand(bus, 401, [1])
+        XCTAssertEqual(graphics.textportCommandInterpreter.initializationArgument, 1)
+        // Colour 5, inclusive box (10, 20)...(12, 21); arguments at word 0.
+        try sendCommand(bus, 402, [5])
+        try sendCommand(bus, 405, [10, 20, 12, 21])
+        for y in 18...23 {
+            for x in 8...14 {
+                XCTAssertEqual(graphics.frameBuffer.pixelWord(x: x, y: y),
+                               (10...12).contains(x) && (20...21).contains(y) ? 5 : 0, "(\(x), \(y))")
+            }
+        }
+        // Corners in the other order, arguments at word 479, colour index is eight bits.
+        try sendCommand(bus, 402, [0x1a7])
+        try sendCommand(bus, 405, [33, 41, 30, 40], dataWord: 479)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 30, y: 40), 0xa7)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 33, y: 41), 0xa7)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 34, y: 41), 0)
+        // One point; the four screen corners; boxes are clipped to the screen.
+        try sendCommand(bus, 404, [100, 200])
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 100, y: 200), 0xa7)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 101, y: 200), 0)
+        try sendCommand(bus, 402, [9])
+        try sendCommand(bus, 405, [-5, -5, 0, 0])
+        try sendCommand(bus, 405, [1279, 1023, 5000, 5000])
+        try sendCommand(bus, 404, [1280, 0])
+        try sendCommand(bus, 404, [0, 1024])
+        try sendCommand(bus, 404, [-1, 5])
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 0, y: 0), 9)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 1279, y: 1023), 9)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 1, y: 0), 0)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 1278, y: 1023), 0)
+        XCTAssertEqual(graphics.frameBuffer.pixelWords.filter { $0 != 0 }.count, 6 + 8 + 1 + 2)
+        // A whole-screen clear, and re-initialization resets colour and position.
+        try sendCommand(bus, 405, [0, 0, 1279, 1023])
+        XCTAssertTrue(graphics.frameBuffer.pixelWords.allSatisfy { $0 == 9 })
+        try sendCommand(bus, 406, [7, 8])
+        try sendCommand(bus, 401, [2])
+        XCTAssertEqual(graphics.textportCommandInterpreter.currentColorIndex, 0)
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionX, 0)
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionY, 0)
+        XCTAssertEqual(graphics.textportCommandInterpreter.completedCommandCounts[.fillRectangle], 5)
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    func testTextportCharactersDrawSetBitsBottomRowFirstAndAdvanceThePosition() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        try bus.writeWord(0x1f06_a078, 0)
+        try sendCommand(bus, 401, [1])
+        try sendCommand(bus, 402, [7])
+        try sendCommand(bus, 406, [100, 200])
+        func character(width: Int32, height: Int32, rowFormat: Int32, originX: Int32, originY: Int32,
+                       advanceX: Int32, advanceY: Int32, rows: [UInt32]) -> [Int32] {
+            [width, height, rowFormat, originX, originY, advanceX, advanceY]
+                + (rows + [UInt32](repeating: 0, count: 18 - rows.count)).map { Int32(bitPattern: $0) }
+        }
+        // Sixteen-bit rows: the most significant bit is the leftmost pixel.
+        try sendCommand(bus, 408, character(width: 8, height: 3, rowFormat: 1, originX: 0, originY: 0,
+                                            advanceX: 9, advanceY: 0, rows: [0x8100, 0x4200, 0xff00]))
+        let expectedColumnsByRow: [Int: Set<Int>] = [200: [100, 107], 201: [101, 106], 202: Set(100...107)]
+        for y in 198...204 {
+            for x in 98...110 {
+                XCTAssertEqual(graphics.frameBuffer.pixelWord(x: x, y: y),
+                               expectedColumnsByRow[y]?.contains(x) == true ? 7 : 0, "(\(x), \(y))")
+            }
+        }
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionX, 109)
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionY, 200)
+        // The origin moves the bitmap left and down; bits beyond the width are not drawn.
+        try sendCommand(bus, 402, [3])
+        try sendCommand(bus, 408, character(width: 4, height: 1, rowFormat: 1, originX: 9, originY: 50,
+                                            advanceX: -109, advanceY: 100, rows: [0xffff]), dataWord: 479)
+        for x in 98...106 {
+            XCTAssertEqual(graphics.frameBuffer.pixelWord(x: x, y: 150), (100...103).contains(x) ? 3 : 0)
+        }
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionX, 0)
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionY, 300)
+        // Thirty-two-bit rows for wide characters; narrow ones are read from the low half.
+        try sendCommand(bus, 408, character(width: 20, height: 1, rowFormat: 2, originX: 0, originY: 0,
+                                            advanceX: 0, advanceY: 0, rows: [0x8000_1000]))
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 0, y: 300), 3)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 19, y: 300), 3)
+        XCTAssertEqual((1...18).map { graphics.frameBuffer.pixelWord(x: $0, y: 300) }, [UInt32](repeating: 0, count: 18))
+        try sendCommand(bus, 408, character(width: 8, height: 1, rowFormat: 2, originX: -40, originY: 0,
+                                            advanceX: 0, advanceY: 0, rows: [0xffff_0100]))
+        XCTAssertEqual((40...48).map { graphics.frameBuffer.pixelWord(x: $0, y: 300) }, [0, 0, 0, 0, 0, 0, 0, 3, 0])
+        XCTAssertTrue(faults.isEmpty)
+        // Sizes and row formats outside the documented limits draw nothing.
+        let pixelsBefore = graphics.frameBuffer.pixelWords
+        for (width, height, rowFormat): (Int32, Int32, Int32) in [(33, 1, 1), (8, 19, 1), (8, 1, 0), (8, 1, 3), (-1, 1, 1)] {
+            try sendCommand(bus, 408, character(width: width, height: height, rowFormat: rowFormat, originX: 0,
+                                                originY: 0, advanceX: 5, advanceY: 5, rows: [0xffff_ffff]))
+        }
+        XCTAssertEqual(faults.count, 5)
+        XCTAssertEqual(graphics.frameBuffer.pixelWords, pixelsBefore)
+        XCTAssertEqual(graphics.textportCommandInterpreter.characterPositionX, 0)
+        XCTAssertEqual(graphics.textportCommandInterpreter.completedCommandCounts[.drawCharacter], 4)
+    }
+
+    func testTextportRectangleCopyCountsFromTheTopAndSurvivesOverlap() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        try bus.writeWord(0x1f06_a078, 0)
+        try sendCommand(bus, 401, [1])
+        // A 4 x 3 block with a different colour in every pixel; its top edge
+        // is 10 lines below the top of the screen (bottom-up rows 1011...1013).
+        for row in 0..<3 {
+            for column in 0..<4 {
+                try sendCommand(bus, 402, [Int32(1 + row * 4 + column)])
+                try sendCommand(bus, 404, [Int32(50 + column), Int32(1013 - row)])
+            }
+        }
+        func block(leftX: Int, topDownY: Int) -> [UInt32] {
+            (0..<3).flatMap { row in (0..<4).map { graphics.frameBuffer.pixelWord(x: leftX + $0, y: 1023 - topDownY - row) } }
+        }
+        let original = (1...12).map { UInt32($0) }
+        XCTAssertEqual(block(leftX: 50, topDownY: 10), original)
+        // Word length and line limit, source x and y, width and height, destination x and y.
+        try sendCommand(bus, 409, [1, 4864, 50, 10, 4, 3, 300, 500])
+        XCTAssertEqual(block(leftX: 300, topDownY: 500), original)
+        XCTAssertEqual(block(leftX: 50, topDownY: 10), original)
+        // Overlapping moves: one line down and one pixel right, then back up.
+        try sendCommand(bus, 409, [1, 4864, 300, 500, 4, 3, 301, 501], dataWord: 479)
+        XCTAssertEqual(block(leftX: 301, topDownY: 501), original)
+        try sendCommand(bus, 409, [1, 4864, 301, 501, 4, 3, 300, 500])
+        XCTAssertEqual(block(leftX: 300, topDownY: 500), original)
+        // Parts off the screen are neither read nor stored.
+        try sendCommand(bus, 409, [1, 4864, 50, 10, 4, 3, 1278, 1022])
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 1278, y: 1), 1)
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 1279, y: 0), 6)
+        try sendCommand(bus, 409, [1, 4864, -2, 10, 4, 3, 700, 700])
+        XCTAssertEqual((700...703).map { graphics.frameBuffer.pixelWord(x: $0, y: 323) }, [0, 0, 0, 0])
+        XCTAssertTrue(faults.isEmpty)
+        try sendCommand(bus, 409, [1, 4864, 0, 0, 1281, 1, 0, 0])
+        try sendCommand(bus, 409, [1, 4864, 0, 0, 1, -1, 0, 0])
+        XCTAssertEqual(faults.count, 2)
+        // The planes above the pixel planes are neither copied nor overwritten.
+        XCTAssertTrue(graphics.frameBuffer.pixelWords.allSatisfy { $0 <= 12 })
+    }
+
+    func testCommandFIFORejectsWordsOutsideADocumentedCommandSequence() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        try bus.writeWord(0x1f06_a078, 0)
+        // An argument with no command; finish, line and unassigned word indices.
+        try bus.writeWord(0x1f04_0000, 1)
+        try bus.writeWord(0x1f04_077c, 1)
+        for fifoWordIndex: UInt32 in [1, 400, 403, 407, 410, 478, 480, 0x7fff] {
+            try bus.writeWord(0x1f04_0000 + fifoWordIndex * 4, 1)
+        }
+        XCTAssertEqual(faults.count, 10)
+        // A new command before the last one has all its arguments is refused;
+        // the arguments still owed are then taken as usual.
+        try sendCommand(bus, 402, [4])
+        try bus.writeWord(0x1f04_0654, 1)
+        try bus.writeWord(0x1f04_0648, 9)
+        try bus.writeWord(0x1f04_0654, 2)
+        XCTAssertEqual(faults.count, 12)
+        XCTAssertEqual(graphics.textportCommandInterpreter.currentColorIndex, 4)
+        XCTAssertTrue(graphics.frameBuffer.pixelWords.allSatisfy { $0 == 0 })
+        for argument: UInt32 in [1, 3, 2] { try bus.writeWord(0x1f04_0000, argument) }
+        XCTAssertEqual(faults.count, 12)
+        XCTAssertEqual(graphics.frameBuffer.pixelWords.filter { $0 == 4 }.count, 6)
+        // Word accesses only, and the FIFO cannot be read.
+        try bus.writeByte(0x1f04_0648, 1)
+        try bus.writeHalfword(0x1f04_0648, 1)
+        XCTAssertFalse(graphics.writeRegister(offset: 0x40649, byteCount: 4, value: 1))
+        XCTAssertThrowsError(try bus.readWord(0x1f04_0648))
+        XCTAssertThrowsError(try bus.readWord(0x1f04_0000))
+        XCTAssertEqual(faults.count, 16)
+        XCTAssertEqual(graphics.textportCommandInterpreter.currentColorIndex, 4)
+    }
+
+    func testColorMapperDataReadsBackTheWayThePowerOnTestChecksIt() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func setBroadcastAddress(low: UInt8, high: UInt8) throws {
+            try bus.writeByte(0x1f06_c1b0, low)
+            try bus.writeByte(0x1f06_c1b4, high)
+        }
+        for pattern: UInt8 in [0x00, 0x55, 0xaa, 0xff] {
+            // Address: eight low bits and five high bits.
+            try setBroadcastAddress(low: pattern, high: pattern & 0x1f)
+            XCTAssertEqual(try bus.readByte(0x1f06_c110), pattern)
+            XCTAssertEqual(try bus.readByte(0x1f06_c114), pattern & 0x1f)
+            // Mode word of display ID 0, written to all and read from the first.
+            try setBroadcastAddress(low: 0, high: 0)
+            try bus.writeWord(0x1f06_c1a4, UInt32(pattern))
+            try setBroadcastAddress(low: 0, high: 0)
+            XCTAssertEqual(try bus.readWord(0x1f06_c104), UInt32(pattern))
+            XCTAssertEqual(try bus.readByte(0x1f06_c110), 4)
+            // Five miscellaneous registers.
+            try setBroadcastAddress(low: 0, high: 0)
+            for value in [pattern, pattern, pattern, pattern & 0x0f, pattern & 0x1f] { try bus.writeByte(0x1f06_c1a0, value) }
+            try setBroadcastAddress(low: 0, high: 0)
+            XCTAssertEqual(try (0..<5).map { _ in try bus.readByte(0x1f06_c100) },
+                           [pattern, pattern, pattern, pattern & 0x0f, pattern & 0x1f])
+        }
+        // The popup and cursor page registers are four and five bits wide.
+        try setBroadcastAddress(low: 3, high: 0)
+        try bus.writeByte(0x1f06_c1a0, 0xff)
+        try bus.writeByte(0x1f06_c1a0, 0xff)
+        try setBroadcastAddress(low: 3, high: 0)
+        XCTAssertEqual(try bus.readByte(0x1f06_c160), 0x0f)
+        XCTAssertEqual(try bus.readByte(0x1f06_c160), 0x1f)
+        // Colour table from entry 0x1000: red, green, blue bytes, the address
+        // stepping after blue; a new address restarts at red.
+        try setBroadcastAddress(low: 0, high: 0x10)
+        let components: [UInt8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99]
+        for component in components { try bus.writeByte(0x1f06_c1a8, component) }
+        for window: UInt32 in [0x1f06_c100, 0x1f06_c180] {
+            try bus.writeByte(window + 0x14, 0x10)
+            try bus.writeByte(window + 0x10, 0)
+            XCTAssertEqual(try components.map { _ in try bus.readByte(window + 8) }, components)
+            XCTAssertEqual(try bus.readByte(window + 0x10), 3)
+            try bus.writeByte(window + 0x10, 1)
+            XCTAssertEqual(try bus.readByte(window + 8), 0x44)
+            try bus.writeByte(window + 0x10, 2)
+            XCTAssertEqual(try bus.readByte(window + 8), 0x77)
+        }
+        XCTAssertTrue(faults.isEmpty)
+        XCTAssertThrowsError(try bus.readWord(0x1f06_c108))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c104))
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c1a0))
+    }
+
+    // MARK: Vertical timing
+
+    func testVerticalStatusLevelAndRetraceFollowTheVideoControllerState() throws {
+        let graphics = ExpressGraphics()
+        var levels = [Bool]()
+        var retraces = 0
+        graphics.verticalStatusLevelHandler = { levels.append($0) }
+        graphics.verticalRetraceHandler = { retraces += 1 }
+        let frame = ExpressGraphics.instructionsPerFrame
+        let blanking = ExpressGraphics.instructionsPerVerticalBlanking
+        XCTAssertEqual(blanking, frame * 40 / 1065)
+        // Held in reset: no timing.
+        graphics.advanceEmulatedTime(toInstructionCount: frame)
+        graphics.advanceEmulatedTime(toInstructionCount: frame + blanking)
+        XCTAssertTrue(levels.isEmpty)
+        // Out of reset, timing generator and interrupt enabled (both bits clear).
+        XCTAssertTrue(graphics.writeRegister(offset: 0x6c004, byteCount: 1, value: 1))
+        XCTAssertTrue(graphics.writeRegister(offset: 0x6c058, byteCount: 1, value: 0x3c))
+        graphics.advanceEmulatedTime(toInstructionCount: 2 * frame - 1)
+        XCTAssertTrue(levels.isEmpty)
+        graphics.advanceEmulatedTime(toInstructionCount: 2 * frame)
+        XCTAssertEqual(levels, [false])
+        XCTAssertEqual(retraces, 1)
+        graphics.advanceEmulatedTime(toInstructionCount: 2 * frame + blanking - 1)
+        XCTAssertEqual(levels, [false])
+        graphics.advanceEmulatedTime(toInstructionCount: 2 * frame + blanking)
+        XCTAssertEqual(levels, [false, true])
+        // Interrupt disabled (bit 0 set): the level still toggles.
+        XCTAssertTrue(graphics.writeRegister(offset: 0x6c058, byteCount: 1, value: 0x01))
+        graphics.advanceEmulatedTime(toInstructionCount: 3 * frame)
+        graphics.advanceEmulatedTime(toInstructionCount: 3 * frame + blanking)
+        XCTAssertEqual(levels, [false, true, false, true])
+        XCTAssertEqual(retraces, 1)
+        // Timing generator stopped (bit 1 set).
+        XCTAssertTrue(graphics.writeRegister(offset: 0x6c058, byteCount: 1, value: 0x02))
+        graphics.advanceEmulatedTime(toInstructionCount: 4 * frame)
+        graphics.advanceEmulatedTime(toInstructionCount: 4 * frame + blanking)
+        XCTAssertEqual(levels.count, 4)
+        // A long gap gives one blanking interval, not a burst.
+        XCTAssertTrue(graphics.writeRegister(offset: 0x6c058, byteCount: 1, value: 0x00))
+        graphics.advanceEmulatedTime(toInstructionCount: 50 * frame + 5)
+        graphics.advanceEmulatedTime(toInstructionCount: 50 * frame + 5 + blanking)
+        graphics.advanceEmulatedTime(toInstructionCount: 50 * frame + 6 + blanking)
+        XCTAssertEqual(levels, [false, true, false, true, false, true])
+        XCTAssertEqual(retraces, 2)
+        XCTAssertEqual(graphics.verticalRetraceCount, 2)
+    }
+
     func testInstancesDoNotShareMemory() {
         let first = ExpressGraphics(), second = ExpressGraphics()
         XCTAssertTrue(first.writeRegister(offset: 0, byteCount: 4, value: 0xffff_ffff))

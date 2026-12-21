@@ -28,6 +28,27 @@ final class ExpressGraphicsIntegrationTests: XCTestCase {
         XCTAssertEqual(machine.expressGraphics?.readRegister(offset: 0x40, byteCount: 4), 0x1234_5678)
     }
 
+    func testXS24DrivesTheVerticalStatusBitThePROMPolls() throws {
+        let machine = try makeMachine(xs24: true)
+        let graphics = try XCTUnwrap(machine.expressGraphics)
+        XCTAssertTrue(machine.timedDevices.contains { $0 === graphics })
+        // INT2 mappable status, bit 0: high outside vertical blanking.
+        XCTAssertEqual(try machine.physicalAddressSpace.readByte(0x1fb8_01d3) & 1, 1)
+        try machine.physicalAddressSpace.writeByte(0x1f06_c004, 1)
+        try machine.physicalAddressSpace.writeByte(0x1f06_c058, 0x3c)
+        graphics.advanceEmulatedTime(toInstructionCount: ExpressGraphics.instructionsPerFrame)
+        XCTAssertEqual(try machine.physicalAddressSpace.readByte(0x1fb8_01d3) & 1, 0)
+        graphics.advanceEmulatedTime(toInstructionCount: ExpressGraphics.instructionsPerFrame
+                                         + ExpressGraphics.instructionsPerVerticalBlanking)
+        XCTAssertEqual(try machine.physicalAddressSpace.readByte(0x1fb8_01d3) & 1, 1)
+        // The retrace interrupt latch needs arming, as with LG1.
+        XCTAssertEqual(machine.interruptController.localOneStatus & 0x80, 0)
+        try machine.physicalAddressSpace.writeByte(0x1fb8_01df, 0x08)
+        graphics.advanceEmulatedTime(toInstructionCount: 2 * ExpressGraphics.instructionsPerFrame)
+        XCTAssertEqual(machine.interruptController.localOneStatus & 0x80, 0x80)
+        XCTAssertEqual(try makeMachine().interruptController.mappableStatus & 1, 0)
+    }
+
     func testNoGraphicsRemainsUnmapped() throws {
         let machine = try makeMachine(entry: false)
         XCTAssertNil(machine.expressGraphics)

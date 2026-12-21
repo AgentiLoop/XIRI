@@ -110,6 +110,11 @@ public final class IndigoMachine {
             expressGraphics = graphics
             physicalAddressSpace.attachDevice(graphics, physicalStart: ExpressGraphics.physicalAddress,
                                               length: ExpressGraphics.graphicsSlotLength, name: "GR2 experimental")
+            interruptController.setGraphicsVerticalStatusLevel(isHigh: true)
+            graphics.verticalStatusLevelHandler = { [interruptController] isHigh in
+                interruptController.setGraphicsVerticalStatusLevel(isHigh: isHigh)
+            }
+            graphics.verticalRetraceHandler = { [interruptController] in interruptController.signalVerticalRetrace() }
         }
         if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 {
             physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.graphicsSlotAddress,
@@ -140,6 +145,7 @@ public final class IndigoMachine {
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
         if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 { timedDevices.append(entryGraphics) }
+        if let expressGraphics { timedDevices.append(expressGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.scsiInterruptLocalZeroBit, asserted: asserted)
         }

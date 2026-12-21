@@ -2,6 +2,8 @@
 // Register model of one XMAP5 multimode colour mapper. The GR2 video backend
 // carries five, one per pixel of each group of five, plus a broadcast window
 // that writes all of them. Storage only; no pixel composition yet.
+// Data readback and the four- and five-bit widths of two miscellaneous
+// registers match what the IP20 -005 PROM power-on test checks (0xbfc0692c...).
 // Port offsets: NetBSD grtworeg.h revision 1.2 (XMAP5_MISC..XMAP5_FIFOSTATUS).
 // Address stepping, the three-byte and packed colour-table transfers, the
 // per-display-ID mode words and the idle status value: techomancer/gr2 XMAP5.h
@@ -37,18 +39,51 @@ struct ExpressGraphicsColorMappingController {
     private(set) var colorLookupTable = [UInt32](repeating: 0, count: colorLookupTableEntryCount)
     /// Red, then green, of a colour-table entry arriving one byte at a time.
     private var pendingColorComponents = [UInt8]()
+    /// 0 red, 1 green, 2 blue: the component the next colour-table byte read returns.
+    private var colorComponentToReadNext = 0
 
     private mutating func advanceAddressPointer(by distance: UInt16) {
         addressPointer = (addressPointer + distance) & 0x1fff
     }
 
-    func read(port: Port, byteCount: Int) -> UInt64? {
-        guard byteCount == 1 || byteCount == 4 else { return nil }
+    private static func miscellaneousRegisterMask(register: Int) -> UInt8 {
+        switch register {
+        case 3: return 0x0f // Popup page: four bits.
+        case 4: return 0x1f // Cursor page: five bits.
+        default: return 0xff
+        }
+    }
+
+    /// Data reads step the address the way the matching writes do. The boot
+    /// PROM's power-on test reads each of them back through the first mapper.
+    mutating func read(port: Port, byteCount: Int) -> UInt64? {
         switch port {
-        case .addressLowByte: return UInt64(addressPointer & 0xff)
-        case .addressHighByte: return UInt64(addressPointer >> 8)
-        case .transferStatus: return UInt64(Self.idleTransferStatus)
-        default: return nil
+        case .miscellaneousRegisterData:
+            guard byteCount == 1 || byteCount == 4, addressPointer < Self.miscellaneousRegisterCount else { return nil }
+            defer { advanceAddressPointer(by: 1) }
+            return UInt64(miscellaneousRegisters[Int(addressPointer)])
+        case .displayModeData:
+            guard byteCount == 4, addressPointer & 3 == 0, addressPointer < Self.displayModeCount * 4 else { return nil }
+            defer { advanceAddressPointer(by: 4) }
+            return UInt64(displayModes[Int(addressPointer / 4)])
+        case .colorLookupTableData:
+            guard byteCount == 1 else { return nil }
+            let entry = colorLookupTable[Int(addressPointer)]
+            let component = (entry >> UInt32(16 - 8 * colorComponentToReadNext)) & 0xff
+            colorComponentToReadNext += 1
+            if colorComponentToReadNext == 3 {
+                colorComponentToReadNext = 0
+                advanceAddressPointer(by: 1)
+            }
+            return UInt64(component)
+        case .addressLowByte:
+            return byteCount == 1 || byteCount == 4 ? UInt64(addressPointer & 0xff) : nil
+        case .addressHighByte:
+            return byteCount == 1 || byteCount == 4 ? UInt64(addressPointer >> 8) : nil
+        case .transferStatus:
+            return byteCount == 1 || byteCount == 4 ? UInt64(Self.idleTransferStatus) : nil
+        case .signatureRegister, .byteCounter:
+            return nil
         }
     }
 
@@ -58,6 +93,7 @@ struct ExpressGraphicsColorMappingController {
             guard byteCount == 1 || byteCount == 4, value <= 0xff,
                   addressPointer < Self.miscellaneousRegisterCount else { return false }
             miscellaneousRegisters[Int(addressPointer)] = UInt8(value)
+                & Self.miscellaneousRegisterMask(register: Int(addressPointer))
             advanceAddressPointer(by: 1)
         case .displayModeData:
             // The mode table is byte addressed: display ID times four.
@@ -87,10 +123,12 @@ struct ExpressGraphicsColorMappingController {
             guard byteCount == 1 || byteCount == 4, value <= 0xff else { return false }
             addressPointer = addressPointer & 0x1f00 | UInt16(value)
             pendingColorComponents.removeAll()
+            colorComponentToReadNext = 0
         case .addressHighByte:
             guard byteCount == 1 || byteCount == 4, value <= 0x1f else { return false }
             addressPointer = addressPointer & 0x00ff | UInt16(value) << 8
             pendingColorComponents.removeAll()
+            colorComponentToReadNext = 0
         case .signatureRegister, .byteCounter, .transferStatus:
             return false
         }
