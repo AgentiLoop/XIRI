@@ -212,6 +212,65 @@ final class GraphicsAndKeyboardTests: XCTestCase {
         XCTAssertEqual(graphics.pixel(8, 11), 0)
         XCTAssertEqual(graphics.pixel(8, 19), 0)
     }
+    func testOverlayDrawingAndClearingPreserveUnderlyingDesktop() {
+        let graphics = LightEntryGraphics()
+        for x in 0..<40 { graphics.plot(x, 10, UInt8(x + 64)) }
+        let desktop = graphics.frameBuffer
+        // Captured IRIX depth-2 menu traffic selects aux2 bit 30; depth-8 uses bit 29.
+        write(graphics, 0x47a8, 0x4000_0000)
+        write(graphics, 0x08, 0x0303_0001)
+        write(graphics, 0x0c, 0); write(graphics, 0x84, 31)
+        write(graphics, 0x1c, 10); write(graphics, 0x88, 10)
+        write(graphics, 0x800, 0x329)
+        XCTAssertEqual(graphics.frameBuffer, desktop)
+        write(graphics, 0x00, 0x3020_00a9)
+        write(graphics, 0x870, 0x0001_0203)
+        write(graphics, 0x0c, 3); write(graphics, 0x84, 0)
+        write(graphics, 0x08, 0x2303_0000)
+        write(graphics, 0x00, 0x80329)
+        write(graphics, 0x834, 0x0000_0000)
+        write(graphics, 0x0c, 0); write(graphics, 0x84, 3)
+        write(graphics, 0x00, 0x3020_0023)
+        _ = read(graphics, 0x870)
+        XCTAssertEqual(read(graphics, 0x70), 0x0001_0203)
+        XCTAssertEqual(graphics.frameBuffer, desktop)
+        write(graphics, 0x0c, 19); write(graphics, 0x84, 16)
+        write(graphics, 0x00, 0x80329)
+        write(graphics, 0x834, 0xfff0_0000)
+        write(graphics, 0x0c, 16); write(graphics, 0x84, 19)
+        write(graphics, 0x00, 0x3020_0023)
+        _ = read(graphics, 0x870)
+        XCTAssertEqual(read(graphics, 0x70), 0x0001_0203)
+        write(graphics, 0x08, 0x0303_0000)
+        write(graphics, 0x0c, 0); write(graphics, 0x84, 31)
+        write(graphics, 0x800, 0x329)
+        XCTAssertEqual(graphics.frameBuffer, desktop, "clearing an overlay must reveal, not erase, the desktop")
+        write(graphics, 0x47a8, 0x2000_0000)
+        write(graphics, 0x84, 3)
+        write(graphics, 0x00, 0x3020_0023)
+        _ = read(graphics, 0x870)
+        XCTAssertEqual(read(graphics, 0x70), 0x4041_4243)
+    }
+
+    func testOverlayScanoutUsesAuxiliaryVideoMapAndZeroIsTransparent() {
+        let graphics = LightEntryGraphics()
+        for x in 0..<4 { graphics.plot(x, 0, 7) }
+        // Captured VC1 AUXVIDEO_MAP=0x31, with menu colors at LUT1 0x311...0x313.
+        graphics.videoControllerElements[0][0x62] = 0x31
+        graphics.palette[0x311] = 0xd9d9d9
+        graphics.palette[0x312] = 0
+        graphics.palette[0x313] = 0xffffff
+        write(graphics, 0x47a8, 0x4000_0000)
+        write(graphics, 0x0c, 0); write(graphics, 0x84, 3)
+        write(graphics, 0x1c, 0); write(graphics, 0x88, 0)
+        write(graphics, 0x00, 0x3020_0021)
+        write(graphics, 0x870, 0x0001_0203)
+        XCTAssertEqual(Array(graphics.renderTrueColorPixels()[0..<4]),
+            [0xffffffff, 0xffd9d9d9, 0xff000000, 0xffffffff])
+        XCTAssertEqual(Array(graphics.frameBuffer[0..<4]), [7, 7, 7, 7])
+    }
+
+
 
     func testMousePacketsEncodeAllButtonCombinations() {
         for pressed in 0..<8 {
