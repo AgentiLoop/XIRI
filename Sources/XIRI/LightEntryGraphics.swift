@@ -302,9 +302,6 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         }
         switch register {
         case 0x00: commandRegister = word
-        case 0x08:
-            foregroundColorIndex = UInt8(truncatingIfNeeded: word)
-            backgroundColorIndex = UInt8(truncatingIfNeeded: word >> 8)
         case 0x0c: xStart = signedValue & 0xfff; patternColumnX = xStart
         case 0x10: xStartFixedPoint = (word & 0x007f_ffff) << 4; patternColumnX = xStart
         case 0x14: xStartFixedPoint = word & 0x07ff_ffff
