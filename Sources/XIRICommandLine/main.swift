@@ -160,6 +160,7 @@ do {
     exit(1)
 }
 if let graphics = machine.expressGraphics {
+    machine.processor.recordsInstructionHistory = true
     var traceCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
         guard let machine, machine.stopReason == nil else { return }
@@ -170,6 +171,19 @@ if let graphics = machine.expressGraphics {
             value, access.handled ? 1 : 0).data(using: .utf8)!)
         traceCount += 1
         if !access.handled {
+            // Capture synchronously: the remaining CPU slice can change these registers.
+            let processor = machine.processor
+            var report = String(format: "GR2 unsupported-access CPU PC=%08x n=%llu Status=%08x Cause=%08x\n",
+                processor.currentInstructionAddress, processor.executedInstructionCount,
+                processor.cp0Status, processor.cp0Cause)
+            for index in 0..<32 {
+                report += String(format: "  GR2 r%02d=%016llx\n", index, processor.readGeneralRegister(index))
+            }
+            let historyCount = Int(min(processor.executedInstructionCount, 64))
+            for entry in processor.recentInstructionHistory.suffix(historyCount) {
+                report += String(format: "  GR2 history PC=%08x sp=%08x\n", entry.programCounter, entry.stackPointer)
+            }
+            FileHandle.standardError.write(report.data(using: .utf8)!)
             machine.requestStop(reason: "XS24 probe: first unsupported GR2 access")
         } else if traceCount >= 4096 {
             machine.requestStop(reason: "XS24 probe: 4096-access trace limit")
