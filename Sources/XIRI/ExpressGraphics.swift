@@ -74,6 +74,47 @@ public final class ExpressGraphics: MemoryMappedDevice {
         return value
     }
 
+    // Board controls for the revision >= 4 profile. Facts from techomancer/gr2
+    // GR2.h ("Write Mode on rd0 / rd1", "Clock") and techomancer/iris iris-gr2
+    // (both BSD-3-Clause); no code copied. Not validated on Indigo hardware.
+    /// Last RD0 configuration write: 0x47, or 0x07 for the first graphics slot.
+    /// It never changes what RD0 reads back.
+    public private(set) var boardConfiguration: UInt8?
+    /// RD1 write 0 asserts the VC1 reset, 1 releases it. Asserted at power-on
+    /// is a model choice.
+    public private(set) var videoControllerResetAsserted = true
+    /// Seven bytes of the last complete 56-bit clock programming, in the order
+    /// sent. nil before any programming or after a strobe at another length.
+    public private(set) var clockProgram: [UInt8]?
+    private var clockShiftRegister: UInt64 = 0
+    private var clockBitCount = 0
+
+    // Only documented values are accepted; anything else stays unsupported.
+    private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        guard byteCount == 1 || byteCount == 4 else { return false }
+        switch (offset, value) {
+        case (0x0006_c000, 0x07), (0x0006_c000, 0x47):
+            boardConfiguration = UInt8(value)
+        case (0x0006_c004, 0), (0x0006_c004, 1):
+            videoControllerResetAsserted = value == 0
+        case (0x0006_c020, 0...3):
+            // Bit 0 is serial data, least-significant bit of each byte first.
+            // Bit 1 is the load strobe, set with the final bit only.
+            if clockBitCount < 56 { clockShiftRegister |= (value & 1) << UInt64(clockBitCount) }
+            clockBitCount += 1
+            if value & 2 != 0 {
+                clockProgram = clockBitCount == 56
+                    ? (0..<7).map { UInt8(truncatingIfNeeded: clockShiftRegister >> UInt64($0 * 8)) }
+                    : nil
+                clockShiftRegister = 0
+                clockBitCount = 0
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
     public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
         let range = sharedMemoryRange(offset: offset, byteCount: byteCount)
         if let range {
@@ -86,7 +127,7 @@ public final class ExpressGraphics: MemoryMappedDevice {
             hq2Microcode[index] = UInt32(truncatingIfNeeded: value)
             handled = true
         } else {
-            handled = range != nil
+            handled = range != nil || writeBoardControl(offset: offset, byteCount: byteCount, value: value)
         }
         registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
                                               wasWrite: true, handled: handled))

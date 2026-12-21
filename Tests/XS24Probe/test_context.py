@@ -37,14 +37,15 @@ def check_context(output, pc, count, history_count):
 
 with tempfile.TemporaryDirectory(prefix="xiri-xs24-context-") as temporary:
     directory = pathlib.Path(temporary)
-    # t0 = bf06c000; t1 = 47; store, then overwrite t1 and store again.
+    # t0 = bf06c000; t1 = 46 (not a documented configuration value); store,
+    # then overwrite t1 and store again.
     # A stop request takes effect at the slice boundary, not at the store.
-    store = [0x3c08bf06, 0x3508c000, 0x24090047, 0xa1090000,
+    store = [0x3c08bf06, 0x3508c000, 0x24090046, 0xa1090000,
              0x24090099, 0xa1090000, 0x1000ffff, 0]
     output = run(directory, store)
     registers, history = check_context(output, 0xbfc0000c, 4, 4)
     assert registers["08"] == "ffffffffbf06c000", registers
-    assert registers["09"] == "0000000000000047", registers
+    assert registers["09"] == "0000000000000046", registers
     assert "  r09=0000000000000099" in output, output
     assert output.count("phys=1f06c000") == 1, output
     assert "after 1000 instructions" in output, output

@@ -113,24 +113,86 @@ final class ExpressGraphicsTests: XCTestCase {
         }
     }
 
-    func testUnsupportedRevisionWritesPreserveIdentityAndReportBusFaults() throws {
+    func testBoardControlWritesKeepIdentityAndRejectUndocumentedValues() throws {
         let graphics = ExpressGraphics()
         let bus = makeBus(graphics)
         var faults = [PhysicalBusFault]()
         bus.busFaultObserver = { faults.append($0) }
+        XCTAssertNil(graphics.boardConfiguration)
+        XCTAssertTrue(graphics.videoControllerResetAsserted)
         for (offset, expected): (UInt32, UInt64) in [(0x6c000, 0x0b), (0x6c004, 0x12)] {
             for width in [1, 2, 4, 8] {
                 XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: width, value: .max))
             }
-            try bus.writeByte(0x1f00_0000 + offset, 0x47)
-            try bus.writeWord(0x1f00_0000 + offset, 0)
+            XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 2, value: 1))
             XCTAssertEqual(graphics.readRegister(offset: offset, byteCount: 1), expected)
-            XCTAssertEqual(graphics.readRegister(offset: offset, byteCount: 4), expected)
         }
-        XCTAssertEqual(faults.count, 4)
+        // Configuration values 0x47 and 0x07 only; reset control 0 and 1 only.
+        try bus.writeByte(0x1f06_c000, 0x47)
+        XCTAssertEqual(graphics.boardConfiguration, 0x47)
+        try bus.writeWord(0x1f06_c000, 0x07)
+        XCTAssertEqual(graphics.boardConfiguration, 0x07)
+        try bus.writeByte(0x1f06_c004, 1)
+        XCTAssertFalse(graphics.videoControllerResetAsserted)
+        try bus.writeWord(0x1f06_c004, 0)
+        XCTAssertTrue(graphics.videoControllerResetAsserted)
+        XCTAssertTrue(faults.isEmpty)
+        for value: UInt8 in [0x00, 0x01, 0x02, 0x46, 0x48, 0xff] { try bus.writeByte(0x1f06_c000, value) }
+        for value: UInt8 in [0x02, 0x40, 0x47, 0xff] { try bus.writeByte(0x1f06_c004, value) }
+        try bus.writeWord(0x1f06_c000, 0x4700_0000)
+        XCTAssertEqual(faults.count, 11)
         XCTAssertTrue(faults.allSatisfy { $0.wasWrite })
+        XCTAssertEqual(graphics.boardConfiguration, 0x07)
+        XCTAssertTrue(graphics.videoControllerResetAsserted)
+        XCTAssertEqual(try bus.readByte(0x1f06_c000), 0x0b)
+        XCTAssertEqual(try bus.readWord(0x1f06_c004), 0x12)
     }
 
+    func testClockPortLatchesCompleteFiftySixBitProgramming() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        func send(_ bytes: [UInt8], strobeAt: Int? = nil, word: Bool = false) throws {
+            let last = strobeAt ?? bytes.count * 8 - 1
+            for bit in 0...last {
+                let value = (bytes[bit / 8] >> (bit % 8)) & 1 | (bit == last ? 2 : 0)
+                if word { try bus.writeWord(0x1f06_c020, UInt32(value)) }
+                else { try bus.writeByte(0x1f06_c020, value) }
+            }
+        }
+        XCTAssertNil(graphics.clockProgram)
+        // The 60 Hz and 72 Hz tables named in GR2.h, also what the -005 PROM sends.
+        let sixty: [UInt8] = [0x00, 0x10, 0x00, 0x15, 0x18, 0x01, 0x0f]
+        let seventyTwo: [UInt8] = [0x00, 0x00, 0x00, 0x04, 0x05, 0x04, 0x06]
+        try send(sixty)
+        XCTAssertEqual(graphics.clockProgram, sixty)
+        try send(seventyTwo, word: true)
+        XCTAssertEqual(graphics.clockProgram, seventyTwo)
+        // Every bit position reaches its own place.
+        for bit in 0..<56 {
+            var bytes = [UInt8](repeating: 0, count: 7)
+            bytes[bit / 8] = 1 << (bit % 8)
+            try send(bytes)
+            XCTAssertEqual(graphics.clockProgram, bytes)
+        }
+        // A strobe at any other length latches nothing and starts a new packet.
+        try send(sixty, strobeAt: 54)
+        XCTAssertNil(graphics.clockProgram)
+        try send(sixty + [0xff], strobeAt: 56)
+        XCTAssertNil(graphics.clockProgram)
+        try send(sixty)
+        XCTAssertEqual(graphics.clockProgram, sixty)
+        XCTAssertTrue(faults.isEmpty)
+        // Undocumented bits, widths and reads remain unsupported.
+        try bus.writeByte(0x1f06_c020, 4)
+        try bus.writeHalfword(0x1f06_c020, 1)
+        XCTAssertThrowsError(try bus.readByte(0x1f06_c020))
+        XCTAssertThrowsError(try bus.readWord(0x1f06_c020))
+        XCTAssertEqual(faults.count, 4)
+        XCTAssertEqual(graphics.clockProgram, sixty)
+        XCTAssertEqual(ExpressGraphics().clockProgram, nil)
+    }
 
 
     func testHQ2MicrocodeUploadReadbackAndIsolation() throws {
@@ -195,14 +257,14 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(accesses[1].value, 0x89ab_cdef)
         XCTAssertTrue(faults.isEmpty)
         accesses.removeAll()
-        // Upload does not enable execution, fake FIFO completion or implement clocks.
-        for offset: UInt32 in [0x68000, 0x6a000, 0x6a048, 0x6a064, 0x6a078, 0x40644, 0x6c020] {
+        // Upload does not enable execution or fake FIFO completion.
+        for offset: UInt32 in [0x68000, 0x6a000, 0x6a048, 0x6a064, 0x6a078, 0x40644] {
             try bus.writeWord(0x1f00_0000 + offset, 1)
             XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
         }
-        XCTAssertEqual(accesses.count, 14)
+        XCTAssertEqual(accesses.count, 12)
         XCTAssertTrue(accesses.allSatisfy { !$0.handled })
-        XCTAssertEqual(faults.count, 14)
+        XCTAssertEqual(faults.count, 12)
         XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x89ab_cdef)
     }
 

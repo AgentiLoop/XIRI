@@ -54,14 +54,14 @@ final class ExpressGraphicsIntegrationTests: XCTestCase {
         XCTAssertTrue(graphics.writeRegister(offset: 0, byteCount: 4, value: 0x1234_5678))
         XCTAssertEqual(graphics.readRegister(offset: 0, byteCount: 4), 0x1234_5678)
         XCTAssertEqual(graphics.readRegister(offset: 0x6a07c, byteCount: 4), 0xdead_beef)
-        // Revision reads now succeed; the observed write remains unsupported.
+        // Revision reads succeed; an undocumented configuration value is rejected.
         XCTAssertEqual(graphics.readRegister(offset: 0x6c000, byteCount: 1), 0x0b)
-        XCTAssertFalse(graphics.writeRegister(offset: 0x6c000, byteCount: 1, value: 0x47))
+        XCTAssertFalse(graphics.writeRegister(offset: 0x6c000, byteCount: 1, value: 0x46))
         XCTAssertEqual(accesses.map { $0.offset }, [0, 0, 0x6a07c, 0x6c000, 0x6c000])
         XCTAssertEqual(accesses.map { $0.byteCount }, [4, 4, 4, 1, 1])
         XCTAssertEqual(accesses.map { $0.wasWrite }, [true, false, false, false, true])
         XCTAssertEqual(accesses.map { $0.handled }, [true, true, true, true, false])
-        XCTAssertEqual(accesses.map { $0.value }, [0x1234_5678, 0x1234_5678, 0xdead_beef, 0x0b, 0x47])
+        XCTAssertEqual(accesses.map { $0.value }, [0x1234_5678, 0x1234_5678, 0xdead_beef, 0x0b, 0x46])
         graphics.registerAccessHandler = nil
         XCTAssertEqual(graphics.readRegister(offset: 0, byteCount: 4), 0x1234_5678)
         XCTAssertEqual(accesses.count, 5)
