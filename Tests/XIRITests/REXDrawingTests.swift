@@ -407,6 +407,58 @@ final class REXDrawingTests: XCTestCase {
             XCTAssertEqual((0...9).map { graphics.pixel($0, 0) }, [2, 2, 2, 2, 0, 0, 2, 2, 2, 2])
         }
     }
+    /// IRIX movieplayer with two covering xterms programs 0x200fff17:
+    /// window 501...820 × 33...272 minus two obscuring rectangles.
+    func testMovieDMAExcludesBothComplementedVisibilityRectangles() {
+        let graphics = LightEntryGraphics()
+        for y in 0..<768 { for x in 0..<1024 { graphics.plot(x, y, 0x55) } }
+        write(graphics, 0x7c, 0x0334_01f5); write(graphics, 0x80, 0x0110_0021)
+        write(graphics, 0x4790, 0x02b3_0201); write(graphics, 0x4794, 0x007b_0021)
+        write(graphics, 0x4798, 0x0334_02a1); write(graphics, 0x479c, 0x00df_0081)
+        write(graphics, 0x47fc, 0x01f5_0021); write(graphics, 0x47a8, 0x200f_ff17)
+        write(graphics, 0x0c, 0x800); write(graphics, 0x84, 0x93f)
+        write(graphics, 0x1c, 0x8ef); write(graphics, 0x88, 0x800)
+        write(graphics, 0x800, 0)
+        write(graphics, 0x00, 0x3024_c089)
+        for _ in 0..<(320 * 240) { _ = graphics.writeDMAWord(0, byteLaneMask: 0xf) }
+        let pixels = graphics.frameBuffer
+        var incorrect = 0
+        var changed = 0
+        for y in 0..<768 { for x in 0..<1024 {
+            let inWindow = (501...820).contains(x) && (33...272).contains(y)
+            let firstCover = (513...691).contains(x) && (33...123).contains(y)
+            let secondCover = (673...820).contains(x) && (129...223).contains(y)
+            let visible = inWindow && !firstCover && !secondCover
+            if pixels[y * width + x] != (visible ? 0 : 0x55) { incorrect += 1 }
+            if pixels[y * width + x] == 0 { changed += 1 }
+        } }
+        XCTAssertEqual(incorrect, 0)
+        XCTAssertEqual(changed, 46451)
+    }
+
+    func testComplementedVisibilityExcludesUnionOnEveryPlane() {
+        for planes: UInt32 in [0x2000_0000, 0x4000_0000, 0x6000_0000] {
+            let graphics = LightEntryGraphics()
+            write(graphics, 0x47a8, planes)
+            for x in 0...11 { graphics.plot(x, 0, 1) }
+            write(graphics, 0x7c, 9 << 16 | 2); write(graphics, 0x80, 0)
+            write(graphics, 0x4790, 4 << 16 | 3); write(graphics, 0x4794, 0)
+            write(graphics, 0x4798, 8 << 16 | 7); write(graphics, 0x479c, 0)
+            write(graphics, 0x47a0, 6 << 16 | 4); write(graphics, 0x47a4, 0)
+            write(graphics, 0x38, 2)
+            write(graphics, 0x0c, 0); write(graphics, 0x84, 11); write(graphics, 0x1c, 0)
+            write(graphics, 0x47a8, planes | 0x000f_ff17)
+            write(graphics, 0x800, 0x3000_0121)
+            XCTAssertEqual((0...11).map { graphics.pixel($0, 0) }, [1, 1, 2, 1, 1, 2, 2, 1, 1, 2, 1, 1])
+            // A third exclusion overlaps the first; neither may admit the other's pixels.
+            write(graphics, 0x47a8, planes | 0x00ff_ff1f)
+            write(graphics, 0x38, 3)
+            write(graphics, 0x800, 0x3000_0121)
+            XCTAssertEqual((0...11).map { graphics.pixel($0, 0) }, [1, 1, 3, 1, 1, 2, 2, 1, 1, 3, 1, 1])
+        }
+    }
+
+
 
     /// The PROM and the kernel find the REX revision by drawing 09 over
     /// 01 08 10 20 with "source greater than destination".
