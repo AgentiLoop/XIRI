@@ -82,6 +82,56 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(faults.count, 6)
         XCTAssertEqual(faults.filter { $0.wasWrite }.count, 3)
     }
+    func testRevisionProfileThroughByteAndWordBusReads() throws {
+        let bus = makeBus(ExpressGraphics())
+        for (address, expected): (UInt32, UInt32) in [(0x1f06_c000, 0x0b), (0x1f06_c004, 0x12)] {
+            XCTAssertEqual(try bus.readByte(address), UInt8(expected))
+            XCTAssertEqual(try bus.readWord(address), expected)
+        }
+        let rd0 = try bus.readWord(0x1f06_c000)
+        let rd1 = try bus.readWord(0x1f06_c004)
+        // Decode the provisional profile with the documented field masks.
+        XCTAssertEqual(~rd0 & 0x0f, 4)
+        XCTAssertEqual(~rd1 & 0x03, 1)
+        XCTAssertEqual(rd1 & 0x10, 0x10)
+        XCTAssertEqual(rd1 & 0x20, 0)
+        XCTAssertEqual((rd0 >> 4) & 0x0f, 0)
+    }
+
+    func testRevisionAccessWidthsAndUnimplementedNeighbors() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        for offset: UInt32 in [0x6c000, 0x6c004] {
+            for width in [-1, 0, 2, 3, 8, 16, Int.max] {
+                XCTAssertNil(graphics.readRegister(offset: offset, byteCount: width))
+            }
+            XCTAssertThrowsError(try bus.readHalfword(0x1f00_0000 + offset))
+        }
+        for offset: UInt32 in [0x6bfff, 0x6c001, 0x6c002, 0x6c003, 0x6c005, 0x6c008, 0x6c00c] {
+            XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 1))
+            XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
+        }
+    }
+
+    func testUnsupportedRevisionWritesPreserveIdentityAndReportBusFaults() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        for (offset, expected): (UInt32, UInt64) in [(0x6c000, 0x0b), (0x6c004, 0x12)] {
+            for width in [1, 2, 4, 8] {
+                XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: width, value: .max))
+            }
+            try bus.writeByte(0x1f00_0000 + offset, 0x47)
+            try bus.writeWord(0x1f00_0000 + offset, 0)
+            XCTAssertEqual(graphics.readRegister(offset: offset, byteCount: 1), expected)
+            XCTAssertEqual(graphics.readRegister(offset: offset, byteCount: 4), expected)
+        }
+        XCTAssertEqual(faults.count, 4)
+        XCTAssertTrue(faults.allSatisfy { $0.wasWrite })
+    }
+
+
 
     func testInstancesDoNotShareMemory() {
         let first = ExpressGraphics(), second = ExpressGraphics()
