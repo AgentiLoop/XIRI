@@ -133,6 +133,79 @@ final class ExpressGraphicsTests: XCTestCase {
 
 
 
+    func testHQ2MicrocodeUploadReadbackAndIsolation() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        let second = ExpressGraphics()
+        try bus.writeWord(0x1f00_0000, 0x1357_9bdf)
+        for index: UInt32 in 0..<8192 {
+            let address = 0x1f06_0000 + index * 4
+            XCTAssertEqual(try bus.readWord(address), 0)
+            try bus.writeWord(address, 0xa500_0000 ^ (index &* 0x0101_0101))
+        }
+        for index: UInt32 in 0..<8192 {
+            XCTAssertEqual(try bus.readWord(0x1f06_0000 + index * 4),
+                           0xa500_0000 ^ (index &* 0x0101_0101))
+            XCTAssertEqual(second.readRegister(offset: 0x60000 + index * 4, byteCount: 4), 0)
+        }
+        for bit in 0..<32 {
+            let value = UInt32(1) << bit
+            try bus.writeWord(0x1f06_7ffc, value)
+            XCTAssertEqual(try bus.readWord(0x1f06_7ffc), value)
+        }
+        XCTAssertTrue(graphics.writeRegister(offset: 0x60000, byteCount: 4,
+                                             value: 0xdead_beef_1234_5678))
+        XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x1234_5678)
+        XCTAssertEqual(try bus.readWord(0x1f00_0000), 0x1357_9bdf)
+        XCTAssertEqual(try bus.readWord(0x1f06_a07c), 0xdead_beef)
+    }
+
+    func testHQ2MicrocodeRejectsInvalidAccessWithoutMutation() {
+        let graphics = ExpressGraphics()
+        for offset: UInt32 in [0x60000, 0x60004, 0x67ffc] {
+            XCTAssertTrue(graphics.writeRegister(offset: offset, byteCount: 4, value: 0x1234_5678))
+            for width in [-1, 0, 1, 2, 3, 8, 16, Int.max] {
+                XCTAssertNil(graphics.readRegister(offset: offset, byteCount: width))
+                XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: width, value: .max))
+            }
+        }
+        for offset: UInt32 in [0x5fffc, 0x5ffff, 0x60001, 0x60002, 0x60003,
+                               0x67ffd, 0x67ffe, 0x67fff, 0x68000, 0x680fc, .max] {
+            XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
+            XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 4, value: .max))
+        }
+        for offset: UInt32 in [0x60000, 0x60004, 0x67ffc] {
+            XCTAssertEqual(graphics.readRegister(offset: offset, byteCount: 4), 0x1234_5678)
+        }
+    }
+
+    func testHQ2MicrocodeObserverAndUnsupportedControlWrites() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var accesses = [ExpressGraphics.RegisterAccess]()
+        var faults = [PhysicalBusFault]()
+        graphics.registerAccessHandler = { accesses.append($0) }
+        bus.busFaultObserver = { faults.append($0) }
+        try bus.writeWord(0x1f06_0000, 0x89ab_cdef)
+        XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x89ab_cdef)
+        XCTAssertEqual(accesses.count, 2)
+        XCTAssertTrue(accesses.allSatisfy { $0.handled && $0.offset == 0x60000 && $0.byteCount == 4 })
+        XCTAssertTrue(accesses[0].wasWrite)
+        XCTAssertFalse(accesses[1].wasWrite)
+        XCTAssertEqual(accesses[1].value, 0x89ab_cdef)
+        XCTAssertTrue(faults.isEmpty)
+        accesses.removeAll()
+        // Upload does not enable execution, fake FIFO completion or implement clocks.
+        for offset: UInt32 in [0x68000, 0x6a000, 0x6a048, 0x6a064, 0x6a078, 0x40644, 0x6c020] {
+            try bus.writeWord(0x1f00_0000 + offset, 1)
+            XCTAssertThrowsError(try bus.readWord(0x1f00_0000 + offset))
+        }
+        XCTAssertEqual(accesses.count, 14)
+        XCTAssertTrue(accesses.allSatisfy { !$0.handled })
+        XCTAssertEqual(faults.count, 14)
+        XCTAssertEqual(try bus.readWord(0x1f06_0000), 0x89ab_cdef)
+    }
+
     func testInstancesDoNotShareMemory() {
         let first = ExpressGraphics(), second = ExpressGraphics()
         XCTAssertTrue(first.writeRegister(offset: 0, byteCount: 4, value: 0xffff_ffff))
