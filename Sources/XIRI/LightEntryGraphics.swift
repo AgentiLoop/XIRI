@@ -245,6 +245,9 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             let register = (offset >= pageOneGo ? offset - pageOneGo : offset - pageOneSet) & ~3
             let latchedValue: UInt32
             switch register {
+            // Widths from BSD-3-Clause MAME sgi/light.h smask_w/aux2_w.
+            case 0x00, 0x04, 0x08, 0x0c, 0x10, 0x14: latchedValue = word & 0x03ff_03ff
+            case 0x18: latchedValue = word & 0x7fff_ffff
             case 0x54, 0x58, 0x60: latchedValue = word & 0xff
             case 0x5c: latchedValue = word & 0x7; functionSelect = latchedValue
             case 0x6c: latchedValue = word & 0x0fff_0fff
@@ -258,7 +261,15 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         let isGo = offset >= 0x800
         let register = (offset & 0x7ff) & ~3
         let signedValue = Int(Int32(bitPattern: word))
-        drawingRegisterValues[Int(register >> 2)] = word
+        // Register storage widths from BSD-3-Clause MAME sgi/light.h.
+        switch register {
+        case 0x2c: drawingRegisterValues[Int(register >> 2)] = word & 0x0fff
+        case 0x5c: drawingRegisterValues[Int(register >> 2)] = word & 0xff
+        case 0x68: drawingRegisterValues[Int(register >> 2)] = word & 0x000f_ffff
+        case 0x78: drawingRegisterValues[Int(register >> 2)] = word & 0xffff
+        case 0x7c, 0x80: drawingRegisterValues[Int(register >> 2)] = word & 0x03ff_03ff
+        default: drawingRegisterValues[Int(register >> 2)] = word
+        }
         switch register {
         case 0x00: commandRegister = word
         case 0x08:
