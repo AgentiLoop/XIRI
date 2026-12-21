@@ -79,6 +79,59 @@ final class REXShadingTests: XCTestCase {
         write(graphics, 0x800, 0x3012_0121)
         XCTAssertEqual(row(graphics, 1, 0...7), [22, 20, 18, 16, 14, 12, 10, 8])
     }
+    /// Captured tour spans: the rounded left edge is beyond the right edge.
+    /// LRQPOLY must not turn these empty spans into right-to-left writes.
+    func testTourEmptyPolygonSpansPreservePixels() {
+        let graphics = LightEntryGraphics()
+        graphics.frameBufferStorage = [UInt8](repeating: 0x55, count: width * 768)
+        write(graphics, 0x47fc, 0)
+        for register: UInt32 in [0x3c, 0x44, 0x4c] { write(graphics, register, 0x4590_f800) }
+        write(graphics, 0x00, 0x3204_c121)
+        let spans: [(UInt32, UInt32, UInt32)] = [
+            (0xa4f, 0x45db_03d9, 0xb61),
+            (0xa50, 0x45da_ffb3, 0xb60),
+            (0xa51, 0x45da_fb8d, 0xb60)
+        ]
+        for (y, right, left) in spans {
+            write(graphics, 0x1c, y)
+            write(graphics, 0x18, right)
+            write(graphics, 0x80c, left)
+        }
+        XCTAssertEqual(graphics.frameBufferStorage.filter { $0 != 0x55 }.count, 0)
+    }
+
+    func testPolygonSpansDrawForwardIncludingSinglePixelButOrdinarySpansCanReverse() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x38, 10); write(graphics, 0x50, biased(1))
+        write(graphics, 0x0c, 2); write(graphics, 0x18, biased(4.75))
+        write(graphics, 0x800, 0x3202_0121)
+        XCTAssertEqual(row(graphics, 0, 0...6), [0, 0, 10, 11, 12, 0, 0])
+        write(graphics, 0x1c, 1); write(graphics, 0x0c, 4)
+        write(graphics, 0x800, 0x3202_0121)
+        XCTAssertEqual(row(graphics, 1, 0...6), [0, 0, 0, 0, 10, 0, 0])
+        write(graphics, 0x1c, 2); write(graphics, 0x84, 2)
+        write(graphics, 0x800, 0x3002_0121)
+        XCTAssertEqual(row(graphics, 2, 0...6), [0, 0, 12, 11, 10, 0, 0])
+    }
+
+    func testEmptyPolygonContinuationDoesNotConsumePatternOrShade() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x38, 10); write(graphics, 0x50, biased(1))
+        write(graphics, 0x0c, 4); write(graphics, 0x18, biased(3.75))
+        write(graphics, 0x60, 0xa000_0000)
+        write(graphics, 0x800, 0x3202_0531)
+        XCTAssertEqual(row(graphics, 0, 0...8), [UInt8](repeating: 0, count: 9))
+        XCTAssertEqual(graphics.currentXFixedPoint, 4 << 15)
+        XCTAssertEqual(graphics.currentColorFixedPoint[0], 10 << 11)
+        XCTAssertEqual(graphics.zPatternBitIndex, 0)
+        write(graphics, 0x84, 6)
+        write(graphics, 0x800, 0x3312_05b1)
+        XCTAssertEqual(row(graphics, 0, 0...8), [0, 0, 0, 0, 10, 0, 12, 0, 0])
+        XCTAssertEqual(graphics.currentXFixedPoint, 7 << 15)
+        XCTAssertEqual(graphics.zPatternBitIndex, 3)
+    }
+
+
 
     /// Shading past the ends of the range clamps instead of wrapping.
     func testShadedComponentsClamp() {
