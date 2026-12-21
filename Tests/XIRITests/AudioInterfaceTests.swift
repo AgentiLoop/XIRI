@@ -54,4 +54,60 @@ final class AudioInterfaceTests: XCTestCase {
         XCTAssertNil(hpc.readRegister(offset: 0x80000, byteCount: 4))
         XCTAssertFalse(hpc.writeRegister(offset: 0x80000, byteCount: 4, value: 1))
     }
+    func testDSPStaticMemoryByteLanesThroughPhysicalBus() throws {
+        let machine = try IndigoMachine(configuration: .init())
+        let bus = machine.physicalAddressSpace
+        let base: UInt32 = 0x1fbe0000
+        for lane in 0..<4 {
+            for byte in UInt32(0)...255 {
+                try bus.writeWord(base, 0x00123456)
+                try bus.writeWord(base + 4, 0x00654321)
+                try bus.writeByte(base + UInt32(lane), UInt8(byte))
+                let shift = (3 - lane) * 8
+                let expected: UInt32 = ((0x00123456 & ~(0xff << shift)) | (byte << shift)) & 0x00ffffff
+                XCTAssertEqual(try bus.readWord(base), expected)
+                for readLane in 0..<4 {
+                    XCTAssertEqual(try bus.readByte(base + UInt32(readLane)),
+                                   UInt8(truncatingIfNeeded: expected >> ((3 - readLane) * 8)))
+                }
+                XCTAssertEqual(try bus.readWord(base + 4), 0x00654321)
+            }
+        }
+    }
+
+    func testDSPStaticMemoryHalfwordsDoublewordsAndBulkCopies() throws {
+        let machine = try IndigoMachine(configuration: .init())
+        let bus = machine.physicalAddressSpace
+        let base: UInt32 = 0x1fbe0000
+        try bus.writeWord(base, 0x00123456)
+        XCTAssertEqual(try bus.readHalfword(base), 0x0012)
+        XCTAssertEqual(try bus.readHalfword(base + 2), 0x3456)
+        try bus.writeHalfword(base, 0xffab)
+        XCTAssertEqual(try bus.readWord(base), 0x00ab3456)
+        try bus.writeHalfword(base + 2, 0xcdef)
+        XCTAssertEqual(try bus.readWord(base), 0x00abcdef)
+        try bus.writeDoubleword(base, 0xff123456aa789abc)
+        XCTAssertEqual(try bus.readDoubleword(base), 0x0012345600789abc)
+        let bytes: [UInt8] = [0xff, 0x65, 0x43, 0x21, 0xff, 0xab, 0xcd, 0xef]
+        bus.copyIntoPhysicalMemory(bytes, physicalAddress: base)
+        XCTAssertEqual(bus.copyFromPhysicalMemory(physicalAddress: base, byteCount: bytes.count),
+                       [0, 0x65, 0x43, 0x21, 0, 0xab, 0xcd, 0xef])
+        XCTAssertEqual(try bus.readDoubleword(base), 0x0065432100abcdef)
+    }
+
+    func testDSPStaticMemoryAccessBoundsAndDirectDoublewords() throws {
+        let machine = try IndigoMachine(configuration: .init())
+        let hpc = machine.peripheralController
+        XCTAssertTrue(hpc.writeRegister(offset: 0x7fff8, byteCount: 8, value: 0xff123456aa789abc))
+        XCTAssertEqual(hpc.readRegister(offset: 0x7fff8, byteCount: 8), 0x0012345600789abc)
+        XCTAssertTrue(hpc.writeRegister(offset: 0x7ffff, byteCount: 1, value: 0xef))
+        XCTAssertEqual(hpc.readRegister(offset: 0x7ffff, byteCount: 1), 0xef)
+        XCTAssertEqual(hpc.readRegister(offset: 0x7fffe, byteCount: 2), 0x9aef)
+        for (offset, size): (UInt32, Int) in [(0x7ffff, 2), (0x7fffe, 4), (0x7fffc, 8),
+                                              (0x60000, 0), (0x60000, -1), (0x60000, 3), (0x60000, 16)] {
+            XCTAssertNil(hpc.readRegister(offset: offset, byteCount: size))
+            XCTAssertFalse(hpc.writeRegister(offset: offset, byteCount: size, value: .max))
+        }
+        XCTAssertEqual(hpc.readRegister(offset: 0x7fff8, byteCount: 8), 0x0012345600789aef)
+    }
 }
