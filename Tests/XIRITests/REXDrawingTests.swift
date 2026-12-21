@@ -353,11 +353,59 @@ final class REXDrawingTests: XCTestCase {
         // Inside columns 3...6, only where the clip ID is 2.
         fillRow(0x2000_0411, 7)
         XCTAssertEqual(row(graphics, 0, 0...9), [5, 5, 5, 0, 7, 7, 7, 5, 5, 5])
-        // Two masks: either one may pass a pixel.
-        _ = graphics.writeRegister(offset: 0x003f_4790, byteCount: 4, value: 9 << 16 | 9)
-        _ = graphics.writeRegister(offset: 0x003f_4794, byteCount: 4, value: 0)
+        // The visibility mask cannot bypass either the window boundary or its CID set.
+        write(graphics, 0x4790, 9 << 16 | 3); write(graphics, 0x4794, 0)
         fillRow(0x2000_f133, 8)
-        XCTAssertEqual(row(graphics, 0, 0...9), [5, 5, 5, 8, 7, 7, 7, 5, 5, 8])
+        XCTAssertEqual(row(graphics, 0, 0...9), [5, 5, 5, 8, 7, 7, 7, 5, 5, 5])
+        // The window admits CID 0 and 2; visibility admits only CID 2.
+        fillRow(0x2000_4533, 9)
+        XCTAssertEqual(row(graphics, 0, 0...9), [5, 5, 5, 8, 9, 9, 9, 5, 5, 5])
+    }
+
+    /// Captured IRIX overlap clear: window 64...625 × 64...513, visible
+    /// top strip and left strip. The obscured lower-right area must survive.
+    func testWindowClearPreservesOccludedPixelsWithTwoVisibilityMasks() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x38, 0x55)
+        write(graphics, 0x0c, 0); write(graphics, 0x1c, 0)
+        write(graphics, 0x84, 1023); write(graphics, 0x88, 767)
+        write(graphics, 0x800, 0x3000_0329)
+        write(graphics, 0x7c, 0x0271_0040); write(graphics, 0x80, 0x0201_0040)
+        write(graphics, 0x4790, 0x0271_0040); write(graphics, 0x4794, 0x00a7_0040)
+        write(graphics, 0x4798, 0x00bf_0040); write(graphics, 0x479c, 0x0201_00a8)
+        write(graphics, 0x47fc, 0x0040_0040); write(graphics, 0x47a8, 0x200f_fff7)
+        write(graphics, 0x38, 6)
+        write(graphics, 0x20, 0x45c0_0000); write(graphics, 0x28, 0x45ce_0800)
+        write(graphics, 0x10, 0x45c0_0000); write(graphics, 0x18, 0x45d1_8800)
+        write(graphics, 0x800, 0x3000_0329)
+        let pixels = graphics.frameBuffer
+        var incorrect = 0
+        for y in 0..<768 { for x in 0..<1024 {
+            let visible = (64...625).contains(x) && (64...513).contains(y) && (y <= 167 || x <= 191)
+            if pixels[y * width + x] != (visible ? 6 : 0x55) { incorrect += 1 }
+        } }
+        XCTAssertEqual(incorrect, 0)
+        XCTAssertEqual(pixels.filter { $0 == 6 }.count, 102736)
+        XCTAssertEqual(pixels[300 * width + 300], 0x55)
+    }
+
+    func testVisibilityUnionIsConstrainedByWindowOnEveryPlane() {
+        for planes: UInt32 in [0x2000_0000, 0x4000_0000, 0x6000_0000] {
+            let graphics = LightEntryGraphics()
+            write(graphics, 0x7c, 7 << 16 | 2); write(graphics, 0x80, 0)
+            write(graphics, 0x4790, 3 << 16); write(graphics, 0x4794, 0)
+            write(graphics, 0x4798, 9 << 16 | 6); write(graphics, 0x479c, 0)
+            write(graphics, 0x47a8, planes | 0x000f_ff77)
+            write(graphics, 0x38, 3)
+            write(graphics, 0x0c, 0); write(graphics, 0x84, 9); write(graphics, 0x1c, 0)
+            write(graphics, 0x800, 0x3000_0121)
+            XCTAssertEqual((0...9).map { graphics.pixel($0, 0) }, [0, 0, 3, 3, 0, 0, 3, 3, 0, 0])
+            // Disabling only mask 0 leaves the visibility union active.
+            write(graphics, 0x47a8, planes | 0x000f_ff76)
+            write(graphics, 0x38, 2)
+            write(graphics, 0x800, 0x3000_0121)
+            XCTAssertEqual((0...9).map { graphics.pixel($0, 0) }, [2, 2, 2, 2, 0, 0, 2, 2, 2, 2])
+        }
     }
 
     /// The PROM and the kernel find the REX revision by drawing 09 over
