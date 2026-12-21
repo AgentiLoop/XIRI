@@ -34,6 +34,7 @@ usage: xiri [options]
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
   --no-graphics          remove the Entry graphics board
+  --xs24-probe           experimental headless GR2 PROM trace (no rendering); defaults to 100M instructions
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
 Press Ctrl-] to quit.
@@ -129,6 +130,7 @@ while !commandLineArguments.isEmpty {
     case "--window": showsWindow = true
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
+    case "--xs24-probe": configuration.usesExperimentalXS24 = true
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
     case "-h", "--help": print(usageText); exit(0)
@@ -137,6 +139,18 @@ while !commandLineArguments.isEmpty {
         exit(2)
     }
 }
+if configuration.usesExperimentalXS24 {
+    guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
+          configuration.hasEntryGraphics, !showsWindow, screenshotPath == nil,
+          scheduledScreenshots.isEmpty, controlFilePath == nil else {
+        FileHandle.standardError.write("xiri: --xs24-probe requires --prom and cannot use --kernel, --no-graphics, --window, screenshots or --control\n".data(using: .utf8)!)
+        exit(2)
+    }
+    if instructionLimit == .max { instructionLimit = 100_000_000 }
+    FileHandle.standardError.write("xiri: experimental GR2 probe only; no XS24 rendering\n".data(using: .utf8)!)
+}
+
+
 
 let machine: IndigoMachine
 do {
@@ -144,6 +158,23 @@ do {
 } catch {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
+}
+if let graphics = machine.expressGraphics {
+    var traceCount = 0
+    graphics.registerAccessHandler = { [weak machine] access in
+        guard let machine, machine.stopReason == nil else { return }
+        let value = access.value.map { String(format: "%016llx", $0) } ?? "unhandled"
+        FileHandle.standardError.write(String(format: "GR2 PC=%08x n=%llu %@%d phys=%08x value=%@ handled=%d\n",
+            machine.processor.currentInstructionAddress, machine.processor.executedInstructionCount,
+            access.wasWrite ? "W" : "R", access.byteCount, ExpressGraphics.physicalAddress + access.offset,
+            value, access.handled ? 1 : 0).data(using: .utf8)!)
+        traceCount += 1
+        if !access.handled {
+            machine.requestStop(reason: "XS24 probe: first unsupported GR2 access")
+        } else if traceCount >= 4096 {
+            machine.requestStop(reason: "XS24 probe: 4096-access trace limit")
+        }
+    }
 }
 let standardOutput = FileHandle.standardOutput
 var pendingOutput = [UInt8]()
