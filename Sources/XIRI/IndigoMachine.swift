@@ -30,6 +30,8 @@ public final class IndigoMachine {
         public var tracesSCSI = false
         /// Fit the Entry (LG1) graphics board. With ConsoleOut=video() the guest uses it as console.
         public var hasEntryGraphics = true
+        /// Replace LG1 with the incomplete GR2 model for PROM bring-up only.
+        public var usesExperimentalXS24 = false
         public var tracesUnclaimedBusAccesses = false
         public var tracesFirmwareCalls = false
         public init() {}
@@ -60,6 +62,7 @@ public final class IndigoMachine {
     public let serialPortsController = SerialCommunicationsController()
     public let realTimeClock = RealTimeClock()
     public let entryGraphics = LightEntryGraphics()
+    public private(set) var expressGraphics: ExpressGraphics?
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []
@@ -102,7 +105,13 @@ public final class IndigoMachine {
         }
         keyboard = SiliconGraphicsKeyboard(serialChannel: keyboardMouseSerialController.channelA)
         keyboardMouseSerialController.channelA.transmittedByteHandler = { [keyboard] byte in keyboard.receiveControlByte(byte) }
-        if configuration.hasEntryGraphics {
+        if configuration.usesExperimentalXS24 {
+            let graphics = ExpressGraphics()
+            expressGraphics = graphics
+            physicalAddressSpace.attachDevice(graphics, physicalStart: ExpressGraphics.physicalAddress,
+                                              length: ExpressGraphics.graphicsSlotLength, name: "GR2 experimental")
+        }
+        if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 {
             physicalAddressSpace.attachDevice(entryGraphics, physicalStart: LightEntryGraphics.graphicsSlotAddress,
                                               length: LightEntryGraphics.graphicsSlotLength, name: "LG1")
             entryGraphics.verticalRetraceHandler = { [interruptController] in interruptController.signalVerticalRetrace() }
@@ -115,7 +124,7 @@ public final class IndigoMachine {
         memoryController.physicalWordReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readWord(address) }
         memoryController.physicalWordWriter = { [physicalAddressSpace] address, value in (try? physicalAddressSpace.writeWord(address, value)) != nil }
         memoryController.graphicsDMAWordWriter = { [entryGraphics, physicalAddressSpace] address, value, lanes in
-            if configuration.hasEntryGraphics && address == 0x1f3f_0870 {
+            if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 && address == 0x1f3f_0870 {
                 return entryGraphics.writeDMAWord(value, byteLaneMask: lanes)
             }
             return (try? physicalAddressSpace.writeWord(address, value)) != nil
@@ -130,7 +139,7 @@ public final class IndigoMachine {
         }
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
-        if configuration.hasEntryGraphics { timedDevices.append(entryGraphics) }
+        if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 { timedDevices.append(entryGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.scsiInterruptLocalZeroBit, asserted: asserted)
         }
