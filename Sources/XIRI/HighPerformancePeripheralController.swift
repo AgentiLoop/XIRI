@@ -84,7 +84,19 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)
             return true
         case 0x0180..<0x01b8:
-            audioProcessorRegisters[Int((offset - 0x180) >> 2)] = UInt32(truncatingIfNeeded: value)
+            // Register widths: BSD-3-Clause MAME src/mame/sgi/hpc1.cpp.
+            // DSP execution and counter timing remain unimplemented.
+            let register = offset & ~3
+            let mask: UInt32
+            switch register {
+            case 0x194: return true // Read-only counter.
+            case 0x180, 0x184, 0x188, 0x18c, 0x198, 0x19c, 0x1b4: mask = 0xffff
+            case 0x190: mask = 0x3
+            case 0x1a0, 0x1a4: mask = 0x7
+            case 0x1b0: mask = 0xff
+            default: mask = .max
+            }
+            audioProcessorRegisters[Int((register - 0x180) >> 2)] = UInt32(truncatingIfNeeded: value) & mask
             return true
         case 0x60000..<0x80000:
             audioProcessorStaticMemory[Int((offset - 0x60000) >> 2)] = UInt32(truncatingIfNeeded: value) & 0x00ff_ffff
