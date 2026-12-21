@@ -93,9 +93,11 @@ final class REXShadingTests: XCTestCase {
     }
 
     /// RGB pixels: red in bits 5-7, blue in 3-4, green in 0-2, as the GL's
-    /// colour map expects; without dithering each component rounds.
+    /// colour map expects; without dithering each component rounds. aux1
+    /// 0x2c2 is what a single-buffered RGB window (ipaste) runs with.
     func testRGBPackingEightBit() {
         let graphics = LightEntryGraphics()
+        write(graphics, 0x04, 0x2c2)
         let cases: [(Float, Float, Float, UInt8)] = [
             (255, 0, 0, 0xe0), (0, 255, 0, 0x07), (0, 0, 255, 0x18), (255, 255, 255, 0xff), (0, 0, 0, 0),
             (36, 73, 85, 0x2a), (300, 0, 0, 0xe0)
@@ -110,11 +112,11 @@ final class REXShadingTests: XCTestCase {
         }
     }
 
-    /// With aux1's dither range bit the pixel has four bits: red, two of
-    /// green, blue. Dithering spreads the in-between levels over a 4 x 4 cell.
+    /// A double-buffered window has four-bit pixels: red, two bits of green,
+    /// blue. Dithering spreads the in-between levels over a 4 x 4 cell.
     func testFourBitRGBAndOrderedDither() {
         let graphics = LightEntryGraphics()
-        write(graphics, 0x04, 0x200)
+        write(graphics, 0x04, 0x2e6)
         func fill(_ red: Float, _ green: Float, _ blue: Float, command: UInt32) {
             write(graphics, 0x3c, biased(red, bias: 4608))
             write(graphics, 0x44, biased(green, bias: 4608))
@@ -141,6 +143,19 @@ final class REXShadingTests: XCTestCase {
         // Full intensity does not dither.
         fill(255, 255, 255, command: 0x3000_c329)
         XCTAssertEqual(Set((0..<4).flatMap { row(graphics, $0, 0...3) }), [15])
+    }
+
+    /// lrectwrite by programmed I/O: one packed pixel per word, red in the
+    /// low byte, converted like a shaded pixel.
+    func testPackedHostPixelsInRGBMode() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x04, 0x2c2)
+        write(graphics, 0x0c, 0); write(graphics, 0x1c, 0); write(graphics, 0x84, 1); write(graphics, 0x88, 1)
+        write(graphics, 0x800, 0)
+        write(graphics, 0x00, 0x3024_4089)
+        for word: UInt32 in [0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0x00ff_ffff] { write(graphics, 0x870, word) }
+        XCTAssertEqual(row(graphics, 0, 0...2), [0xe0, 0x07, 0])
+        XCTAssertEqual(row(graphics, 1, 0...2), [0x18, 0xff, 0])
     }
 
     /// Z-buffered spans: the GL compares depths itself and hands the REX a

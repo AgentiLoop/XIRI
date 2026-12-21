@@ -2,8 +2,8 @@ XIRI
 Copyright (c) 2026 AgentiLoop.ai, a Logos InkPen LLC company.
 
 XIRI is distributed under the MIT License (see LICENSE). It is written from
-scratch in Swift. No GPL-licensed code (MAME, QEMU, GXemul and the like) was
-read, copied or translated.
+scratch in Swift. No GPL-licensed code (QEMU, GXemul, the Linux kernel and
+the like) was read, copied or translated.
 
 Hardware behaviour was taken from these public, non-GPL sources:
 
@@ -18,3 +18,17 @@ Hardware behaviour was taken from these public, non-GPL sources:
     addresses of the IP20 board from int2reg.h, imcreg.h, hpcreg.h, hpc.c,
     zs.c, dpclock.c, arcbios.h and GENERIC32_IP2x. Only facts (addresses,
     bit positions) are used; no NetBSD code is included.
+  - Graphics (LG1 "Light" board: REX, VC1, Bt479) and the MC graphics DMA:
+      - register names, offsets and bit names from the headers IRIX 5.3
+        installs (<sys/lg1hw.h>, <sys/lg1.h>, <sys/mc.h>);
+      - behaviour from the register traffic of the IP20 boot PROM, the IRIX
+        5.3 kernel and X server and IRIS GL programs running in the emulator,
+        and from reading how those binaries drive the hardware;
+      - NetBSD/sgimips light.c and lightreg.h (BSD licensed) for the text
+        console command sequence;
+      - register widths from MAME's src/mame/sgi/light.cpp, light.h and
+        vc1.cpp, files that carry the BSD-3-Clause licence; no MAME code is
+        included;
+      - Brooktree 1989 Product Databook, Bt479 section, for the colour map.
+    None of these sources is GPL licensed. IRIX itself is not part of this
+    repository.

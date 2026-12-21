@@ -46,6 +46,8 @@ public final class IndigoMachine {
     public static let serialInterruptLocalZeroBit = 5
     /// INT2 local 0 bit of the WD33C93A SCSI controller (hpc.c device table).
     public static let scsiInterruptLocalZeroBit = 2
+    /// INT2 local 0 bit of the MC's graphics DMA engine (IRIX LIO_GDMA).
+    public static let graphicsDMAInterruptLocalZeroBit = 4
 
     public let configuration: Configuration
     public let physicalAddressSpace: PhysicalAddressSpace
@@ -110,6 +112,16 @@ public final class IndigoMachine {
         }
         physicalAddressSpace.configureMemoryBanks(descriptors: memoryController.memoryBankDescriptors)
         physicalAddressSpace.busFaultObserver = { [memoryController] fault in memoryController.recordBusFault(fault) }
+        memoryController.physicalWordReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readWord(address) }
+        memoryController.physicalWordWriter = { [physicalAddressSpace] address, value in (try? physicalAddressSpace.writeWord(address, value)) != nil }
+        memoryController.physicalByteReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readByte(address) }
+        memoryController.physicalByteWriter = { [physicalAddressSpace] address, value in (try? physicalAddressSpace.writeByte(address, value)) != nil }
+        memoryController.physicalMemoryWriter = { [physicalAddressSpace] bytes, address in
+            physicalAddressSpace.copyIntoPhysicalMemory(bytes, physicalAddress: address)
+        }
+        memoryController.graphicsDMAInterruptLineSetter = { [interruptController] asserted in
+            interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.graphicsDMAInterruptLocalZeroBit, asserted: asserted)
+        }
 
         timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
         if configuration.hasEntryGraphics { timedDevices.append(entryGraphics) }

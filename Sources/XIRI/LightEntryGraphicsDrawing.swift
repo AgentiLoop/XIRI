@@ -17,7 +17,8 @@
 //     bits with LENGTH32.
 //   - The pixel colour is the colour register, the host word in rwaux1
 //     (COLORAUX, four pixels per word in QUADMODE, most significant byte
-//     first, repeated along a STOPONX span) or the screen at the xymove
+//     first, repeated along a STOPONX span; without QUADMODE one pixel per
+//     word, in RGB mode a packed 0xBBGGRR) or the screen at the xymove
 //     offset (LOGICSRC). ENZPATTERN and ENLSPATTERN draw only where the
 //     pattern has a one, or the background colour for a zero when opaque.
 //   - Bits 28-31 choose the logic operation (GL numbering, 3 = source),
@@ -29,9 +30,11 @@
 //   - LDPIXEL fetches pixels into rwaux1 the same way.
 //   - IRIS GL (libgl.so for the LG1) draws polygons as SHADE spans: the
 //     colour registers step by the slope registers every pixel. RGBMODECMD
-//     packs red, green and blue into the pixel, DITHER applies a 4 x 4
-//     ordered dither. With aux1 DOUBLEBUF the eight planes are two four-bit
-//     buffers; the VC1 display mode picks the one shown.
+//     packs red, green and blue into the pixel (the GL writes the colour
+//     registers as floats biased so that the mantissa is the 9.11 fixed-
+//     point value), DITHER applies a 4 x 4 ordered dither. With aux1
+//     DOUBLEBUF the eight planes are two four-bit buffers; the VC1 display
+//     mode picks the one shown.
 //   - Commands without BLOCK and QUADMODE step one pixel at a time along the
 //     major axis (x with XMAJOR, else y) and add minorslope to the other;
 //     without the matching STOPON flag each go draws a single pixel. The
@@ -91,8 +94,8 @@ extension LightEntryGraphics {
         var isDoubleBuffered: Bool
         var drawsBufferZero: Bool, drawsBufferOne: Bool
         var readsBufferOne: Bool
-        /// aux1 DITHERRANGE: RGB pixels are 1 red, 2 green and 1 blue bit
-        /// instead of 3-2-3.
+        /// RGB pixels of a double-buffered window are 1 red, 2 green and
+        /// 1 blue bit instead of 3-2-3.
         var usesFourBitColor: Bool
     }
 
@@ -127,7 +130,7 @@ extension LightEntryGraphics {
                              colorCompareFlags: commandRegister & REXCommand.colorCompare != 0 ? (aux1 >> 6) & 7 : 0,
                              isDoubleBuffered: planes == 1 && aux1 & 0x20 != 0,
                              drawsBufferZero: aux1 & 0x04 != 0, drawsBufferOne: aux1 & 0x08 != 0,
-                             readsBufferOne: aux1 & 0x10 != 0, usesFourBitColor: aux1 & 0x200 != 0)
+                             readsBufferOne: aux1 & 0x10 != 0, usesFourBitColor: planes == 1 && aux1 & 0x20 != 0)
     }
 
     static func applyLogicOperation(_ operation: UInt32, source: UInt8, destination: UInt8) -> UInt8 {
@@ -302,29 +305,32 @@ extension LightEntryGraphics {
     }
 
     /// The colour the shader produces for the pixel at this screen position,
-    /// then steps it. IRIS GL writes the colour registers as floats biased
-    /// so that the mantissa is the 9.11 fixed-point value; red doubles as
-    /// the colour index. In RGB mode the pixel is packed the way the GL's
-    /// colour maps expect: red in bits 5-7, blue in 3-4, green in 0-2, or
-    /// red in bit 3, green in 1-2 and blue in bit 0 for four-bit pixels.
+    /// Packs 9.11 red, green and blue into an RGB pixel for the given screen
+    /// position, the way the colour maps IRIX loads expect it: red in bits
+    /// 5-7, blue in 3-4 and green in 0-2, or for the four-bit pixels of a
+    /// double-buffered window red in bit 3, green in 1-2 and blue in bit 0.
+    @inline(__always)
+    func packRGB(_ red: Int, _ green: Int, _ blue: Int, dithers: Bool, _ pipeline: PixelPipeline, _ x: Int, _ y: Int) -> UInt8 {
+        let threshold = dithers ? LightEntryGraphics.ditherMatrix[((y + pipeline.offsetY) & 3) << 2 | ((x + pipeline.offsetX) & 3)] : -1
+        if pipeline.usesFourBitColor {
+            return UInt8(LightEntryGraphics.quantize(red, levels: 2, threshold: threshold) << 3
+                | LightEntryGraphics.quantize(green, levels: 4, threshold: threshold) << 1
+                | LightEntryGraphics.quantize(blue, levels: 2, threshold: threshold))
+        }
+        return UInt8(LightEntryGraphics.quantize(red, levels: 8, threshold: threshold) << 5
+            | LightEntryGraphics.quantize(blue, levels: 4, threshold: threshold) << 3
+            | LightEntryGraphics.quantize(green, levels: 8, threshold: threshold))
+    }
+
     @inline(__always)
     func nextShadedColor(_ command: UInt32, _ pipeline: PixelPipeline, _ x: Int, _ y: Int) -> UInt8 {
         let color: UInt8
         let dithers = command & REXCommand.dither != 0
-        let threshold = dithers ? LightEntryGraphics.ditherMatrix[((y + pipeline.offsetY) & 3) << 2 | ((x + pipeline.offsetX) & 3)] : -1
         if command & REXCommand.rgbMode != 0 {
-            let red = currentColorFixedPoint[0], green = currentColorFixedPoint[1], blue = currentColorFixedPoint[2]
-            if pipeline.usesFourBitColor {
-                color = UInt8(LightEntryGraphics.quantize(red, levels: 2, threshold: threshold) << 3
-                    | LightEntryGraphics.quantize(green, levels: 4, threshold: threshold) << 1
-                    | LightEntryGraphics.quantize(blue, levels: 2, threshold: threshold))
-            } else {
-                color = UInt8(LightEntryGraphics.quantize(red, levels: 8, threshold: threshold) << 5
-                    | LightEntryGraphics.quantize(blue, levels: 4, threshold: threshold) << 3
-                    | LightEntryGraphics.quantize(green, levels: 8, threshold: threshold))
-            }
+            color = packRGB(currentColorFixedPoint[0], currentColorFixedPoint[1], currentColorFixedPoint[2], dithers: dithers, pipeline, x, y)
         } else if dithers {
             // A colour index with a fraction dithers between neighbours.
+            let threshold = LightEntryGraphics.ditherMatrix[((y + pipeline.offsetY) & 3) << 2 | ((x + pipeline.offsetX) & 3)]
             color = UInt8(truncatingIfNeeded: (max(0, currentColorFixedPoint[0]) + (threshold << 7) + 0x40) >> 11)
         } else {
             color = UInt8(truncatingIfNeeded: currentColorFixedPoint[0] >> 11)
@@ -396,7 +402,15 @@ extension LightEntryGraphics {
                 }
                 let source: UInt8
                 if usesHostColor {
-                    source = isQuad ? UInt8(truncatingIfNeeded: hostWord >> UInt32(24 - (count % 4) * 8)) : UInt8(truncatingIfNeeded: hostWord)
+                    if isQuad {
+                        source = UInt8(truncatingIfNeeded: hostWord >> UInt32(24 - (count % 4) * 8))
+                    } else if command & REXCommand.rgbMode != 0 {
+                        // lrectwrite: one packed pixel per word, red in the low byte.
+                        source = packRGB(Int(hostWord & 0xff) << 11, Int((hostWord >> 8) & 0xff) << 11, Int((hostWord >> 16) & 0xff) << 11,
+                                         dithers: command & REXCommand.dither != 0, pipeline, x, y)
+                    } else {
+                        source = UInt8(truncatingIfNeeded: hostWord)
+                    }
                 } else if copiesScreen {
                     source = readPlanes(pipeline, x + moveX, y + moveY)
                 } else {

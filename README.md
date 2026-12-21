@@ -18,10 +18,13 @@ An SGI IRIS Indigo (IP20, R4000) emulator for macOS, written from scratch in Swi
 | ELF32 / ECOFF loader | `ExecutableImageLoader.swift` | done |
 | WD33C93A SCSI controller + HPC SCSI DMA | `WesternDigitalSCSIController.swift` | phase-by-phase and select-and-transfer, PIO and DMA |
 | SCSI disk and CD-ROM targets on image files | `SCSIStorageDevice.swift` | SCSI-2 command set, 512/2048-byte CD blocks |
+| LG1 Entry graphics: REX raster engine, VC1 video controller, Bt479 colour map | `LightEntryGraphics*.swift` | see [Graphics](#graphics) |
+| MC graphics DMA (pixel rectangles between user memory and the REX) | `MemoryController.swift` | host to graphics and back, DMA TLB, page faults |
+| Vertical retrace interrupt (INT2 local 1 bit 7) | `InterruptControllerAndIntervalTimer.swift` | 60 Hz while the VC1 runs |
 
-Not yet emulated: Seeq 8003 Ethernet, Hollywood audio and the LG1/LG2 (Entry) and GR2
-(Express) graphics boards. The built-in firmware boots kernels straight from the host file
-system; booting from disk or CD (IRIX `sash`) needs a real IP20 PROM image (`--prom`).
+Not yet emulated: Seeq 8003 Ethernet, Hollywood audio and the GR2 (Express) graphics
+board. The built-in firmware boots kernels straight from the host file system; booting
+from disk or CD (IRIX `sash`) needs a real IP20 PROM image (`--prom`).
 
 ## Build and test
 
@@ -94,6 +97,45 @@ an idle kernel waiting for input from a boot failure.
 
 A full installation and installed-system boot remain unverified. The CPU-speed
 warning persists, and the guest clock showed a 1920 date during this test.
+
+## Graphics
+
+The Entry board (gfxinfo: "LG1MC", P1 LG1 board, REX revision B, VC1 revision B, 16 inch
+monitor) is emulated at the register level. IRIX 5.3 boots to the graphical login, the
+Indigo Magic desktop (4Dwm, toolchest, icon catalog) runs, as do X clients and IRIS GL
+programs.
+
+```sh
+.build/release/xiri --prom ip20prom.bin --nvram nvram.bin --disk irix.img --video --window
+```
+
+`--video` makes the PROM use the graphics console; `--window` opens the screen in a
+window, captures the mouse on click (Escape releases it) and paces the machine to a
+real 100 MHz Indigo (`--full-speed` lifts that).
+
+What the REX model covers, and where each piece of behaviour comes from, is written at
+the top of `LightEntryGraphicsDrawing.swift`. In short: spans, blocks, single pixels and
+lines; z pattern and line stipple; host pixel writes and reads by programmed I/O and by
+DMA; screen copies; the sixteen logic operations, plane masks, pixel/overlay/clip-ID
+planes, screen masks; the xstate register the X server packs a graphics context into;
+shaded, dithered RGB and colour-index spans and double buffering for IRIS GL. The VC1
+side covers the display-ID tables (colour map bank and four-bit modes per screen
+region), the overlay planes and the hardware cursor.
+
+Not modelled: antialiased lines and points (REX opcodes 4-6), colour compare beyond the
+revision probe's use, the video option board, LG2 boards and dual-head.
+
+Headless runs can be scripted and inspected:
+
+```sh
+xiri ... --video --keyboard-at '28000=guest\n' --screenshot-at 40000=desktop.png
+xiri ... --video --control control.txt      # then append lines to control.txt:
+#   mouse <dx> <dy> [lmr]   wait <millions>   type <text>   serial <text>
+#   shot <file.png>         trace on|off      commands      quit
+```
+
+`XIRI_TRACE_LG1=1` (or `trace on`) logs every graphics register access to standard
+error; `--dump-state` and `commands` list the REX commands the guest executed.
 
 ## Time base
 
