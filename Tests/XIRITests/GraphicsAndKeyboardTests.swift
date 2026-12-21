@@ -494,7 +494,7 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         vc(0x20, 0, [0x10, 0, 0, 150, 0, 59, 0xc8])
         vc(0x9000, 2, [0xa0]) // SRAM aliases at 32 KB.
         vc(0x1080, 2, [0x60])
-        port(0x60, 6, 0x30)
+        port(0x60, 6, 0x34)
         let original = graphics.frameBuffer
         let pixels = graphics.renderTrueColorPixels()
         let start = 20 * 1024 + 10
@@ -517,7 +517,7 @@ final class EntryGraphicsConfigurationTests: XCTestCase {
         vc(0x1000, 2, [])
         select(graphics, 2)
         XCTAssertEqual(graphics.readRegister(offset: goWindow + 0x60, byteCount: 4), 0xa0)
-        port(0x60, 6, 0x30)
+        port(0x60, 6, 0x34)
         vc(0x22, 0, [0, 139, 0, 39]) // clip one column off the left edge
         XCTAssertEqual(graphics.renderTrueColorPixels()[0], 0xff00ff00)
         vc(0x22, 0, [7, 255, 15, 255]) // fully off screen

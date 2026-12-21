@@ -127,6 +127,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         let displayTable = Int(registers[0x40]) << 8 | Int(registers[0x41])
         let displayTableEnd = Int(registers[0x42]) << 8 | Int(registers[0x43])
         var pixels = [UInt32](repeating: 0xff00_0000, count: frameBuffer.count)
+        // NetBSD sgimips/gio/lightreg.h: VC1 system-control bit 2 enables video.
+        guard videoControllerSystemControl & 0x04 != 0 else { return pixels }
         for y in 0..<Self.screenHeight {
             let line = displayTable + y * 2
             let lineTable = ramWord(line)
