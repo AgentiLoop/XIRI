@@ -44,6 +44,18 @@ public final class ExpressGraphics: MemoryMappedDevice {
         if offset == Self.identificationOffset && byteCount == 4 {
             return 0xdead_beef
         }
+        // Provisional revision-4 profile, not a captured physical XS24 identity.
+        // NetBSD grtworeg.h / grtwo.c: complemented board/backend revision,
+        // RD1 bit 4 selects 24 planes, bit 5 indicates Z-buffer presence.
+        // Byte reads are used by the IP20 PROM; word reads by NetBSD.
+        // Zero-extension for word reads and monitor code 0 are model choices.
+        if byteCount == 1 || byteCount == 4 {
+            switch offset {
+            case 0x0006_c000: return 0x0b // Board revision 4, monitor code 0.
+            case 0x0006_c004: return 0x12 // Backend revision 1, 24 planes, no Z.
+            default: break
+            }
+        }
         guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return nil }
         var value: UInt64 = 0
         for index in range { value = (value << 8) | UInt64(sharedMemory[index]) }
