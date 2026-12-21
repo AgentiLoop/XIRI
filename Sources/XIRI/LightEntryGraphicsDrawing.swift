@@ -473,6 +473,8 @@ extension LightEntryGraphics {
         let isXMajor = command & REXCommand.xMajor != 0
         let slope = LightEntryGraphics.signExtend(drawingRegisterValues[0x30 >> 2], bits: 17)
         let usesLineStipple = command & REXCommand.enableLineStipple != 0
+        let usesZPattern = command & REXCommand.enableZPattern != 0
+        let zPattern = drawingRegisterValues[0x60 >> 2]
         let lineStipple = drawingRegisterValues[0x64 >> 2], lineStippleMode = drawingRegisterValues[0x68 >> 2]
         let advancesStippleOnLastPixel = command & REXCommand.lineStippleAdvanceLast != 0
         let runsToEnd = command & (isXMajor ? REXCommand.stopOnX : REXCommand.stopOnY) != 0
@@ -484,6 +486,12 @@ extension LightEntryGraphics {
         while remaining > 0 {
             var draws = true
             var usesBackground = false
+            if usesZPattern {
+                if (zPattern >> UInt32(31 - zPatternBitIndex % 32)) & 1 == 0 {
+                    if command & REXCommand.zOpaque != 0 { usesBackground = true } else { draws = false }
+                }
+                zPatternBitIndex += 1
+            }
             if usesLineStipple {
                 if !lineStippleBit(lineStipple, lineStippleMode) {
                     if command & REXCommand.lineStippleOpaque != 0 { usesBackground = true } else { draws = false }
