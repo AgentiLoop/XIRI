@@ -68,6 +68,9 @@ public final class ExpressGraphics: MemoryMappedDevice {
             default: break
             }
         }
+        if let (channel, port) = colorChannelPort(offset: offset, byteCount: byteCount) {
+            return colorChannels[channel].read(port: port).map { UInt64($0) }
+        }
         guard let range = sharedMemoryRange(offset: offset, byteCount: byteCount) else { return nil }
         var value: UInt64 = 0
         for index in range { value = (value << 8) | UInt64(sharedMemory[index]) }
@@ -89,8 +92,24 @@ public final class ExpressGraphics: MemoryMappedDevice {
     private var clockShiftRegister: UInt64 = 0
     private var clockBitCount = 0
 
+    /// Red, green and blue Bt457 channels at 0x6c0a0, 0x6c0c0 and 0x6c0e0.
+    /// Each has four ports on word addresses; the rest of its window is unused.
+    private(set) var colorChannels = [BrooktreeBt457ColorChannel](repeating: .init(), count: 3)
+
+    private func colorChannelPort(offset: UInt32, byteCount: Int)
+        -> (channel: Int, port: BrooktreeBt457ColorChannel.Port)? {
+        guard byteCount == 1 || byteCount == 4, offset >= 0x0006_c0a0, offset < 0x0006_c100,
+              let port = BrooktreeBt457ColorChannel.Port(rawValue: (offset - 0x0006_c0a0) & 0x1f)
+        else { return nil }
+        return (Int((offset - 0x0006_c0a0) >> 5), port)
+    }
+
     // Only documented values are accepted; anything else stays unsupported.
     private func writeBoardControl(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
+        if let (channel, port) = colorChannelPort(offset: offset, byteCount: byteCount) {
+            guard value <= 0xff else { return false }
+            return colorChannels[channel].write(port: port, value: UInt8(value))
+        }
         guard byteCount == 1 || byteCount == 4 else { return false }
         switch (offset, value) {
         case (0x0006_c000, 0x07), (0x0006_c000, 0x47):

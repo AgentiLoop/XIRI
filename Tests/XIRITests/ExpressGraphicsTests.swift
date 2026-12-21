@@ -194,6 +194,84 @@ final class ExpressGraphicsTests: XCTestCase {
         XCTAssertEqual(ExpressGraphics().clockProgram, nil)
     }
 
+    func testThreeColorChannelsFollowTheDocumentedInitializationSequence() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        let channelAddresses: [UInt32] = [0x1f06_c0a0, 0x1f06_c0c0, 0x1f06_c0e0]
+        for (channel, base) in channelAddresses.enumerated() {
+            // Read mask, blink mask, command (5:1 multiplex, palette, overlay 0), test.
+            for (register, value): (UInt8, UInt8) in [(4, 0), (5, 0), (6, 0xc1), (7, 0)] {
+                try bus.writeByte(base, register)
+                try bus.writeByte(base + 8, value)
+            }
+            try bus.writeByte(base, 0)
+            for level in 0...255 { try bus.writeByte(base + 4, UInt8(level) ^ UInt8(channel)) }
+            try bus.writeByte(base, 0)
+            for level: UInt8 in 0..<4 { try bus.writeByte(base + 0xc, level &+ UInt8(channel)) }
+            // Unblank, as a word write.
+            try bus.writeWord(base, 4)
+            try bus.writeWord(base + 8, 0xff)
+        }
+        XCTAssertTrue(faults.isEmpty)
+        for (channel, base) in channelAddresses.enumerated() {
+            let converter = graphics.colorChannels[channel]
+            XCTAssertEqual(converter.readMask, 0xff)
+            XCTAssertEqual(converter.blinkMask, 0)
+            XCTAssertEqual(converter.commandRegister, 0xc1)
+            XCTAssertEqual(converter.testRegister, 0)
+            XCTAssertEqual(converter.paletteMemory, (0...255).map { UInt8($0) ^ UInt8(channel) })
+            XCTAssertEqual(converter.overlayPalette, (0..<4).map { UInt8($0) &+ UInt8(channel) })
+            // Readback through the bus, with the same address stepping.
+            XCTAssertEqual(try bus.readByte(base), 4)
+            XCTAssertEqual(try bus.readByte(base + 8), 0xff)
+            try bus.writeByte(base, 6)
+            XCTAssertEqual(try bus.readWord(base + 8), 0xc1)
+            try bus.writeByte(base, 0xfe)
+            XCTAssertEqual(try bus.readByte(base + 4), 0xfe ^ UInt8(channel))
+            XCTAssertEqual(try bus.readByte(base + 4), 0xff ^ UInt8(channel))
+            XCTAssertEqual(try bus.readByte(base), 0)
+            XCTAssertEqual(try bus.readByte(base + 0xc), UInt8(channel))
+            XCTAssertEqual(try bus.readByte(base), 1)
+        }
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    func testColorChannelRejectsReservedAddressesWidthsAndUnusedWindow() throws {
+        let graphics = ExpressGraphics()
+        let bus = makeBus(graphics)
+        var faults = [PhysicalBusFault]()
+        bus.busFaultObserver = { faults.append($0) }
+        // Control registers exist at addresses 4...7 only; overlay at 0...3 only.
+        for address: UInt8 in [0, 3, 8, 0xff] {
+            try bus.writeByte(0x1f06_c0a0, address)
+            try bus.writeByte(0x1f06_c0a8, 0x55)
+            XCTAssertThrowsError(try bus.readByte(0x1f06_c0a8))
+        }
+        for address: UInt8 in [4, 0x80, 0xff] {
+            try bus.writeByte(0x1f06_c0a0, address)
+            try bus.writeByte(0x1f06_c0ac, 0x55)
+            XCTAssertThrowsError(try bus.readByte(0x1f06_c0ac))
+            XCTAssertEqual(try bus.readByte(0x1f06_c0a0), address)
+        }
+        XCTAssertEqual(faults.count, 14)
+        faults.removeAll()
+        try bus.writeHalfword(0x1f06_c0a0, 4)
+        try bus.writeWord(0x1f06_c0a0, 0x100)
+        XCTAssertThrowsError(try bus.readHalfword(0x1f06_c0a0))
+        for offset: UInt32 in [0x6c0a1, 0x6c0a3, 0x6c0b0, 0x6c0bc, 0x6c0d0, 0x6c0fc, 0x6c060, 0x6c080] {
+            XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 1))
+            XCTAssertNil(graphics.readRegister(offset: offset, byteCount: 4))
+            XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 1, value: 0))
+            XCTAssertFalse(graphics.writeRegister(offset: offset, byteCount: 4, value: 0))
+        }
+        XCTAssertEqual(faults.count, 3)
+        XCTAssertEqual(graphics.colorChannels[0].addressRegister, 0xff)
+        XCTAssertEqual(graphics.colorChannels[0].paletteMemory, [UInt8](repeating: 0, count: 256))
+        XCTAssertEqual(graphics.colorChannels[0].overlayPalette, [0, 0, 0, 0])
+        XCTAssertEqual(graphics.colorChannels[1].addressRegister, 0)
+    }
 
     func testHQ2MicrocodeUploadReadbackAndIsolation() throws {
         let graphics = ExpressGraphics()
