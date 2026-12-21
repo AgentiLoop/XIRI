@@ -275,7 +275,7 @@ final class ExpressGraphicsScanoutTests: XCTestCase {
         }
         try expectChange(false, "rendering") { _ = graphics.renderTrueColorPixels() }
         bus.busFaultObserver = nil
-        try expectChange(false, "rejected write") { try bus.writeWord(0x1f04_0004, 1) }
+        try expectChange(false, "rejected write") { try bus.writeWord(0x1f04_0008, 1) }
     }
 
     func testRenderingWhileTheGuestDrawsSeesWholeFills() throws {
