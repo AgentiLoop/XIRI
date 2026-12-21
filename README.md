@@ -88,7 +88,9 @@ The test used the existing labeled disk and repaired NVRAM, with keyboard
 input scheduled at 2600 million instructions (space), 3200 (`2`), 4000 and
 5000 (Return), 12000 (`yes` and Return), and 13000 (`y` and Return).
 These timings are specific to that setup; inspect the prompts before sending
-filesystem-creation responses. Formatting destroys the selected guest partition;
+filesystem-creation responses. They were also taken before the MC's DMA engine
+was emulated: the PROM then waited out a DMA time-out on every start, so
+everything now happens several billion instructions earlier. Formatting destroys the selected guest partition;
 use a disposable copy of the disk image.
 
 `--dump-state` reports CPU registers, active TLB entries, interrupt masks and
@@ -101,9 +103,11 @@ warning persists, and the guest clock showed a 1920 date during this test.
 ## Graphics
 
 The Entry board (gfxinfo: "LG1MC", P1 LG1 board, REX revision B, VC1 revision B, 16 inch
-monitor) is emulated at the register level. IRIX 5.3 boots to the graphical login, the
-Indigo Magic desktop (4Dwm, toolchest, icon catalog) runs, as do X clients and IRIS GL
-programs.
+monitor) is emulated at the register level. An installed IRIX 5.3 shows its graphical
+login after about 3 billion instructions (30 seconds at real speed); the Indigo Magic
+desktop (4Dwm, toolchest, icon catalog) runs, as do X clients (xwsh, xclock, xlogo) and
+IRIS GL programs (gr_osview, ipaste, scrsave, the bongo demo). These were checked on
+screenshots by reading back text and colours, not against a real Indigo.
 
 ```sh
 .build/release/xiri --prom ip20prom.bin --nvram nvram.bin --disk irix.img --video --window
@@ -122,8 +126,9 @@ shaded, dithered RGB and colour-index spans and double buffering for IRIS GL. Th
 side covers the display-ID tables (colour map bank and four-bit modes per screen
 region), the overlay planes and the hardware cursor.
 
-Not modelled: antialiased lines and points (REX opcodes 4-6), colour compare beyond the
-revision probe's use, the video option board, LG2 boards and dual-head.
+Not modelled: antialiased lines and points (REX opcodes 4-6), the special and
+cross-hair cursor modes, the video option board, LG2 boards and dual-head. The dither
+matrix is a standard 4 x 4 ordered dither, not taken from hardware.
 
 Headless runs can be scripted and inspected:
 
@@ -131,7 +136,7 @@ Headless runs can be scripted and inspected:
 xiri ... --video --keyboard-at '28000=guest\n' --screenshot-at 40000=desktop.png
 xiri ... --video --control control.txt      # then append lines to control.txt:
 #   mouse <dx> <dy> [lmr]   wait <millions>   type <text>   serial <text>
-#   shot <file.png>         trace on|off      commands      quit
+#   shot <file.png>         trace on|off      faults on|off   commands   quit
 ```
 
 `XIRI_TRACE_LG1=1` (or `trace on`) logs every graphics register access to standard
