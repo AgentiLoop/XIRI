@@ -53,8 +53,13 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     /// Independent two-bit overlay plane used by IRIX menus and window outlines.
     var overlayBuffer = [UInt8](repeating: 0, count: 1024 * 768)
 
-    /// Colour indices, one byte per pixel, row-major.
-    public private(set) var frameBuffer = [UInt8](repeating: 0, count: 1024 * 768)
+    /// Snapshot of colour indices, one byte per pixel, row-major.
+    public var frameBuffer: [UInt8] {
+        frameBufferLock.lock(); defer { frameBufferLock.unlock() }
+        return frameBufferStorage
+    }
+    // Internal drawing and scanout access this storage while holding frameBufferLock.
+    private var frameBufferStorage = [UInt8](repeating: 0, count: 1024 * 768)
     /// Four 256-entry Bt479 palette banks as 0x00RRGGBB.
     public var palette: [UInt32] {
         get {
@@ -146,7 +151,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         }
         let displayTable = Int(registers[0x40]) << 8 | Int(registers[0x41])
         let displayTableEnd = Int(registers[0x42]) << 8 | Int(registers[0x43])
-        var pixels = [UInt32](repeating: 0xff00_0000, count: frameBuffer.count)
+        var pixels = [UInt32](repeating: 0xff00_0000, count: frameBufferStorage.count)
         // NetBSD sgimips/gio/lightreg.h: VC1 system-control bit 2 enables video.
         guard videoControllerSystemControl & 0x04 != 0 else { return pixels }
         for y in 0..<Self.screenHeight {
@@ -165,7 +170,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 }
                 // VC1 indexed modes supply the two high address bits to LUT1.
                 let bank = (mode >> 2) & 3
-                let index = Int(frameBuffer[y * Self.screenWidth + x] & colorMapPixelMask)
+                let index = Int(frameBufferStorage[y * Self.screenWidth + x] & colorMapPixelMask)
                 pixels[y * Self.screenWidth + x] = 0xff00_0000 | paletteStorage[bank * 256 + index]
                 let overlay = Int(overlayBuffer[y * Self.screenWidth + x])
                 if overlay != 0 {
@@ -440,13 +445,13 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         guard x >= 0 && x < LightEntryGraphics.screenWidth && y >= 0 && y < LightEntryGraphics.screenHeight else { return }
         let index = y * LightEntryGraphics.screenWidth + x
         if drawsOverlay { overlayBuffer[index] = colorIndex & 3 }
-        else { frameBuffer[index] = colorIndex }
+        else { frameBufferStorage[index] = colorIndex }
     }
 
     func pixel(_ x: Int, _ y: Int) -> UInt8 {
         guard x >= 0 && x < LightEntryGraphics.screenWidth && y >= 0 && y < LightEntryGraphics.screenHeight else { return 0 }
         let index = y * LightEntryGraphics.screenWidth + x
-        return drawsOverlay ? overlayBuffer[index] : frameBuffer[index]
+        return drawsOverlay ? overlayBuffer[index] : frameBufferStorage[index]
     }
 
     // NetBSD lightreg.h defines source-copy as 0x30000000. The remaining
