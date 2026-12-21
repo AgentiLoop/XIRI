@@ -107,6 +107,8 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         // The classic SGI colour map's first eight entries, then a grey ramp.
         let basicColors: [UInt32] = [0x000000, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff]
         configurationRegisterValues[0x6c >> 2] = 0x0800_0800
+        // Bt479 command registers are unspecified at power-on; retain eight-bit boot colors.
+        colorMapControlRegisters[0x83] = 0x02
         for index in 0..<256 {
             if index < 8 { palette[index] = basicColors[index] }
             else { let level = UInt32(index); palette[index] = level << 16 | level << 8 | level }
@@ -310,7 +312,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 0, 4: colorMapWriteAddress = Int(byteValue); colorMapWriteComponent = 0
             case 3, 7: colorMapReadAddress = Int(byteValue); colorMapReadComponent = 0
             case 1, 5:
-                colorMapPendingComponents[colorMapWriteComponent] = byteValue
+                // Bt479 databook 5-213, 5-222: six-bit transfers use D5...D0;
+                // the DAC's low two bits are zero, not replicated to full scale.
+                colorMapPendingComponents[colorMapWriteComponent] = colorMapControlRegisters[0x83] & 2 != 0
+                    ? byteValue : (byteValue & 0x3f) << 2
                 colorMapWriteComponent += 1
                 if colorMapWriteComponent == 3 {
                     // Bt479 host palette and overlay access: 1989 databook, 5-212 to 5-215.
@@ -366,7 +371,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                 let component = UInt32((entry >> UInt32(16 - 8 * colorMapReadComponent)) & 0xff)
                 colorMapReadComponent += 1
                 if colorMapReadComponent == 3 { colorMapReadComponent = 0; colorMapReadAddress = (colorMapReadAddress + 1) & 0xff }
-                return component
+                return colorMapControlRegisters[0x83] & 2 != 0 ? component : component >> 2
             case 2: return UInt32(colorMapPixelMask)
             case 0, 4: return UInt32(colorMapWriteAddress)
             case 3, 7: return UInt32(colorMapReadAddress)
