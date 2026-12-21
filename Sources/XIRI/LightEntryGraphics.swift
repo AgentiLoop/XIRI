@@ -222,6 +222,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 0x28: return UInt64(UInt32(yEnd & 0xfff) << 11)
             case 0x38: return UInt64(foregroundFixedPoint >> 11)
             case 0x3c: return UInt64(foregroundFixedPoint)
+            case 0x40, 0x48: return UInt64(drawingRegisterValues[Int((register + 4) >> 2)] >> 11)
             case 0x04: return UInt64(drawingRegisterValues[1] & 0x3ff)
             default: return UInt64(drawingRegisterValues[Int(register >> 2)])
             }
@@ -268,6 +269,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         case 0x28: yEnd = Int((word >> 11) & 0xfff)
         case 0x38: foregroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x3c: foregroundFixedPoint = word & 0x000f_ffff
+        // BSD-3-Clause MAME light.h colori_w/colorf_w: independent 8-bit
+        // integer and 20-bit fixed-point views of each RGB component.
+        case 0x40, 0x48: drawingRegisterValues[Int((register + 4) >> 2)] = (word & 0xff) << 11
+        case 0x44, 0x4c: drawingRegisterValues[Int(register >> 2)] = word & 0x000f_ffff
         case 0x5c: backgroundColorIndex = UInt8(truncatingIfNeeded: word)
         case 0x84: xEnd = signedValue & 0xfff
         case 0x88: yEnd = signedValue & 0xfff
