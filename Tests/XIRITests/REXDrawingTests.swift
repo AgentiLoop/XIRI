@@ -536,6 +536,59 @@ final class REXDrawingTests: XCTestCase {
         let columns: [Int] = (36...41).map { y in (0..<1024).first(where: { graphics.pixel($0, y) != 0 }) ?? -1 }
         XCTAssertEqual(columns, [-1, 49, 49, 50, 50, -1])
     }
+    /// Showcase intro.trace uses 0x3204c4c1 with zpattern zero to skip
+    /// pixels between antialiased text samples, then 0x3204c0c1 to draw.
+    func testTourTextSkipsPreservePixelsAndAdvanceCoordinates() {
+        let graphics = LightEntryGraphics()
+        for x in 10...15 { graphics.plot(x, 20, 0x55) }
+        write(graphics, 0x0c, 10); write(graphics, 0x1c, 20); write(graphics, 0x84, 15)
+        write(graphics, 0x3c, 0x4597_f800); write(graphics, 0x44, 0x4597_f800); write(graphics, 0x4c, 0x4597_f800)
+        write(graphics, 0x60, 0); write(graphics, 0x800, 0)
+        for _ in 0..<3 { write(graphics, 0x800, 0x3204_c4c1) }
+        XCTAssertEqual(row(graphics, 20, 10...15), [UInt8](repeating: 0x55, count: 6))
+        XCTAssertEqual(graphics.patternColumnX, 13)
+        write(graphics, 0x800, 0x3204_c0c1)
+        XCTAssertEqual(row(graphics, 20, 10...15), [0x55, 0x55, 0x55, 0xff, 0x55, 0x55])
+        XCTAssertEqual(graphics.patternColumnX, 14)
+    }
+
+    func testLineZPatternContinuationRestartAndOpaqueBackground() {
+        for xMajor in [true, false] {
+            let graphics = LightEntryGraphics()
+            let axis: UInt32 = xMajor ? 0x40 : 0
+            for step in 0..<6 { graphics.plot(10 + (xMajor ? step : 0), 20 + (xMajor ? 0 : step), 9) }
+            write(graphics, 0x0c, 10); write(graphics, 0x1c, 20)
+            write(graphics, 0x84, 15); write(graphics, 0x88, 25)
+            write(graphics, 0x38, 7); write(graphics, 0x5c, 3)
+            write(graphics, 0x60, 0xa000_0000); write(graphics, 0x800, 0)
+            write(graphics, 0x800, 0x3100_0481 | axis)
+            write(graphics, 0x800, 0x3100_0481 | axis)
+            write(graphics, 0x800, 0x3100_0481 | axis)
+            write(graphics, 0x800, 0x3180_0481 | axis)
+            // Without ZCONTINUE the next command restarts at the high bit.
+            write(graphics, 0x800, 0x3000_0481 | axis)
+            XCTAssertEqual((0..<6).map { graphics.pixel(10 + (xMajor ? $0 : 0), 20 + (xMajor ? 0 : $0)) }, [7, 9, 7, 3, 7, 9])
+            XCTAssertEqual(graphics.zPatternBitIndex, 1)
+        }
+    }
+
+    func testMaskedLinePixelsStillAdvanceSlopeAndShading() {
+        let graphics = LightEntryGraphics()
+        write(graphics, 0x0c, 10); write(graphics, 0x1c, 20); write(graphics, 0x84, 13)
+        write(graphics, 0x38, 1); write(graphics, 0x50, 1 << 11)
+        write(graphics, 0x30, 0x4000); write(graphics, 0x60, 0x5000_0000)
+        write(graphics, 0x800, 0x3002_0541)
+        XCTAssertEqual(graphics.pixel(10, 20), 0)
+        XCTAssertEqual(graphics.pixel(11, 20), 2)
+        XCTAssertEqual(graphics.pixel(12, 21), 0)
+        XCTAssertEqual(graphics.pixel(13, 21), 4)
+        XCTAssertEqual(graphics.patternColumnX, 14)
+        XCTAssertEqual(graphics.patternRowY, 22)
+        XCTAssertEqual(graphics.zPatternBitIndex, 4)
+        XCTAssertEqual(graphics.currentColorFixedPoint[0], 5 << 11)
+    }
+
+
 
     // MARK: Register behaviour
 
