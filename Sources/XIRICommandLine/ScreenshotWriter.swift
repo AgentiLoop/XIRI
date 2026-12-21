@@ -1,4 +1,4 @@
-// ScreenshotWriter.swift — saves the Entry graphics frame buffer as a PNG.
+// ScreenshotWriter.swift — saves a graphics board's screen as a PNG.
 
 import CoreGraphics
 import Foundation
@@ -7,9 +7,9 @@ import UniformTypeIdentifiers
 import XIRI
 
 enum ScreenshotWriter {
-    static func makeImage(_ graphics: LightEntryGraphics) -> CGImage? {
+    static func makeImage(_ graphics: IndigoScreenImageSource) -> CGImage? {
         var pixels = graphics.renderTrueColorPixels()
-        let width = LightEntryGraphics.screenWidth, height = LightEntryGraphics.screenHeight
+        let width = graphics.screenPixelWidth, height = graphics.screenPixelHeight
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         return pixels.withUnsafeMutableBytes { buffer -> CGImage? in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -18,7 +18,7 @@ enum ScreenshotWriter {
         }
     }
 
-    static func writePortableNetworkGraphic(_ graphics: LightEntryGraphics, to path: String) -> Bool {
+    static func writePortableNetworkGraphic(_ graphics: IndigoScreenImageSource, to path: String) -> Bool {
         guard let image = makeImage(graphics),
               let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.png.identifier as CFString, 1, nil) else { return false }
         CGImageDestinationAddImage(destination, image, nil)

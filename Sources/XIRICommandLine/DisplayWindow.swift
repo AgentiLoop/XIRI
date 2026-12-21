@@ -1,4 +1,4 @@
-// DisplayWindow.swift — shows the Entry graphics screen in a macOS window
+// DisplayWindow.swift — shows the graphics board's screen in a macOS window
 // and turns key presses into SGI keyboard key numbers.
 
 import AppKit
@@ -10,7 +10,8 @@ final class IndigoScreenView: NSView {
 
     init(machine: IndigoMachine) {
         self.machine = machine
-        super.init(frame: NSRect(x: 0, y: 0, width: LightEntryGraphics.screenWidth, height: LightEntryGraphics.screenHeight))
+        super.init(frame: NSRect(x: 0, y: 0, width: machine.screenImageSource.screenPixelWidth,
+                                 height: machine.screenImageSource.screenPixelHeight))
         wantsLayer = true
         layer?.magnificationFilter = .nearest
     }
@@ -55,8 +56,8 @@ final class IndigoScreenView: NSView {
 
     private func sendMouseMotion(_ event: NSEvent) {
         guard isMouseCaptured, bounds.width > 0, bounds.height > 0 else { return }
-        mouseRemainder.x += event.deltaX * CGFloat(LightEntryGraphics.screenWidth) / bounds.width
-        mouseRemainder.y -= event.deltaY * CGFloat(LightEntryGraphics.screenHeight) / bounds.height
+        mouseRemainder.x += event.deltaX * CGFloat(machine.screenImageSource.screenPixelWidth) / bounds.width
+        mouseRemainder.y -= event.deltaY * CGFloat(machine.screenImageSource.screenPixelHeight) / bounds.height
         let dx = Int(mouseRemainder.x), dy = Int(mouseRemainder.y)
         mouseRemainder.x -= CGFloat(dx); mouseRemainder.y -= CGFloat(dy)
         guard dx != 0 || dy != 0 else { return }
@@ -101,10 +102,10 @@ final class IndigoScreenView: NSView {
     override func otherMouseUp(with event: NSEvent) { sendMouseButton(event, pressed: false) }
 
     func refreshIfChanged() {
-        let generation = machine.entryGraphics.frameBufferGeneration
+        let generation = machine.screenImageSource.frameBufferGeneration
         guard generation != lastDrawnGeneration else { return }
         lastDrawnGeneration = generation
-        layer?.contents = ScreenshotWriter.makeImage(machine.entryGraphics)
+        layer?.contents = ScreenshotWriter.makeImage(machine.screenImageSource)
     }
 
     override func keyDown(with event: NSEvent) {

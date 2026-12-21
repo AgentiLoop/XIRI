@@ -23,7 +23,7 @@ usage: xiri [options]
   --dump-memory <phys>:<bytes>:<file>  save physical memory when the run stops (hex address)
   --stop-on-exception <code>  stop at the first exception with this cause code taken outside the PROM (e.g. 2 = TLB load miss), printing the last instructions
   --dump-state          print CPU, interrupt, and timer state when the run stops
-  --screenshot <file.png>  save the Entry graphics screen when the run stops
+  --screenshot <file.png>  save the graphics screen when the run stops
   --screenshot-at <n>=<file.png>  save the screen after n million instructions (repeatable)
   --mouse-at <n>=<dx>,<dy>[,<buttons>]  move the mouse (x right, y up) after n million instructions; buttons is any of l, m, r held down (repeatable)
   --control <file>       follow <file> for commands while running, one per line:
@@ -34,7 +34,10 @@ usage: xiri [options]
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
   --no-graphics          remove the Entry graphics board
-  --xs24-probe           experimental headless GR2 PROM trace (no rendering); defaults to 100M instructions
+  --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
+                         It shows the boot PROM's text console only: IRIX cannot use it yet
+  --xs24-probe           headless trace of the PROM's GR2 accesses, stopping at the first unsupported one;
+                         defaults to 100M instructions
   --trace-bus            log loads and stores no device answered
   --trace-firmware       log ARCS firmware calls
 Press Ctrl-] to quit.
@@ -48,6 +51,7 @@ var stopExceptionCode: UInt32?
 var dumpsState = false
 var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
+var runsXS24Probe = false
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
@@ -130,7 +134,8 @@ while !commandLineArguments.isEmpty {
     case "--window": showsWindow = true
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
-    case "--xs24-probe": configuration.usesExperimentalXS24 = true
+    case "--xs24": configuration.usesExperimentalXS24 = true
+    case "--xs24-probe": configuration.usesExperimentalXS24 = true; runsXS24Probe = true
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
     case "-h", "--help": print(usageText); exit(0)
@@ -139,7 +144,14 @@ while !commandLineArguments.isEmpty {
         exit(2)
     }
 }
-if configuration.usesExperimentalXS24 {
+if configuration.usesExperimentalXS24 && !runsXS24Probe {
+    guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil, configuration.hasEntryGraphics else {
+        FileHandle.standardError.write("xiri: --xs24 requires --prom and cannot use --kernel or --no-graphics\n".data(using: .utf8)!)
+        exit(2)
+    }
+    FileHandle.standardError.write("xiri: experimental XS24 board: boot PROM text console only\n".data(using: .utf8)!)
+}
+if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
           configuration.hasEntryGraphics, !showsWindow, screenshotPath == nil,
           scheduledScreenshots.isEmpty, controlFilePath == nil else {
@@ -147,7 +159,7 @@ if configuration.usesExperimentalXS24 {
         exit(2)
     }
     if instructionLimit == .max { instructionLimit = 100_000_000 }
-    FileHandle.standardError.write("xiri: experimental GR2 probe only; no XS24 rendering\n".data(using: .utf8)!)
+    FileHandle.standardError.write("xiri: GR2 access probe; no window or screenshots\n".data(using: .utf8)!)
 }
 
 
@@ -159,7 +171,19 @@ do {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
 }
-if let graphics = machine.expressGraphics {
+if let graphics = machine.expressGraphics, !runsXS24Probe {
+    // Without the probe the run goes on; say what the board could not answer.
+    var reportedAccessCount = 0
+    graphics.registerAccessHandler = { [weak machine] access in
+        guard !access.handled, reportedAccessCount < 16, let machine else { return }
+        reportedAccessCount += 1
+        let value = access.value.map { String(format: "%llx", $0) } ?? "-"
+        FileHandle.standardError.write(String(format: "xiri: unsupported GR2 %@%d phys=%08x value=%@ PC=%08x\r\n",
+            access.wasWrite ? "write" : "read", access.byteCount, ExpressGraphics.physicalAddress + access.offset,
+            value, machine.processor.currentInstructionAddress).data(using: .utf8)!)
+    }
+}
+if let graphics = machine.expressGraphics, runsXS24Probe {
     machine.processor.recordsInstructionHistory = true
     var traceCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
@@ -361,7 +385,7 @@ func runEmulationAndReport() {
                 middle: pendingMouseButtons.contains("m"), right: pendingMouseButtons.contains("r"))
         }
         while let next = scheduledScreenshots.first, machine.processor.executedInstructionCount >= next.atInstruction {
-            if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: next.path) {
+            if !ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: next.path) {
                 FileHandle.standardError.write("xiri: could not write \(next.path)\n".data(using: .utf8)!)
             }
             scheduledScreenshots.removeFirst()
@@ -411,7 +435,7 @@ func runEmulationAndReport() {
         FileManager.default.createFile(atPath: request.path, contents: Data(bytes))
     }
     if let path = screenshotPath {
-        if !ScreenshotWriter.writePortableNetworkGraphic(machine.entryGraphics, to: path) {
+        if !ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: path) {
             FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)
         }
     }

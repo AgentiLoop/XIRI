@@ -63,6 +63,8 @@ public final class IndigoMachine {
     public let realTimeClock = RealTimeClock()
     public let entryGraphics = LightEntryGraphics()
     public private(set) var expressGraphics: ExpressGraphics?
+    /// The board whose screen the host shows: GR2 when fitted, else LG1.
+    public var screenImageSource: IndigoScreenImageSource { expressGraphics ?? entryGraphics }
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []

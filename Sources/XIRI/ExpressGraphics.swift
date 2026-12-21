@@ -1,10 +1,13 @@
 // ExpressGraphics.swift
-// Initial GR2/XS24 host interface; not yet a bootable graphics device.
+// GR2/XS24 host interface. It shows the boot PROM's text console; the
+// geometry and raster engines are not modelled, so IRIX cannot use it yet.
 // Register addresses and probe value: NetBSD grtworeg.h revision 1.2
 // (2005-12-11), memory map and HQ2_MYSTERY. Only hardware facts are used.
 // Shared RAM uses the machine's big-endian byte order. Subword accesses
 // here are a model assumption awaiting real-board/PROM validation.
 // Unknown registers deliberately fail instead of pretending commands finish.
+
+import Foundation
 
 public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     public static let physicalAddress: UInt32 = 0x1f00_0000
@@ -79,8 +82,21 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     /// Diagnostic observer, called synchronously on the emulation thread.
     public var registerAccessHandler: ((RegisterAccess) -> Void)?
 
+    // The host's display thread reads the frame buffer and the display
+    // devices while the emulation thread writes them. Accesses to the command
+    // FIFO and to the board and display registers take this lock.
+    let displayStateLock = NSLock()
+    var displayGeneration: UInt64 = 0
+
+    private static func touchesDisplayState(offset: UInt32) -> Bool {
+        (0x0004_0000..<0x0006_0000).contains(offset) || (0x0006_c000..<0x0006_c200).contains(offset)
+    }
+
     public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
+        let locksDisplayState = Self.touchesDisplayState(offset: offset)
+        if locksDisplayState { displayStateLock.lock() }
         let value = readRegisterUntraced(offset: offset, byteCount: byteCount)
+        if locksDisplayState { displayStateLock.unlock() }
         registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
                                               wasWrite: false, handled: value != nil))
         return value
@@ -296,8 +312,15 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         if let index = hq2MicrocodeIndex(offset: offset, byteCount: byteCount) {
             hq2Microcode[index] = UInt32(truncatingIfNeeded: value)
             handled = true
+        } else if range != nil {
+            handled = true
+        } else if Self.touchesDisplayState(offset: offset) {
+            displayStateLock.lock()
+            handled = writeBoardControl(offset: offset, byteCount: byteCount, value: value)
+            if handled { displayGeneration &+= 1 }
+            displayStateLock.unlock()
         } else {
-            handled = range != nil || writeBoardControl(offset: offset, byteCount: byteCount, value: value)
+            handled = writeBoardControl(offset: offset, byteCount: byteCount, value: value)
         }
         registerAccessHandler?(RegisterAccess(offset: offset, byteCount: byteCount, value: value,
                                               wasWrite: true, handled: handled))
