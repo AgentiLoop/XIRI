@@ -1,6 +1,8 @@
 // ExpressGraphics.swift
-// GR2/XS24 host interface. It shows the boot PROM's text console; the
-// geometry and raster engines are not modelled, so IRIX cannot use it yet.
+// GR2/XS24 host interface. The boot PROM's and the IRIX kernel's text
+// consoles and the X server's two-dimensional commands are carried out on a
+// frame buffer; the downloaded microcode is stored, never executed, and the
+// geometry pipeline (IRIS GL, OpenGL) is not modelled.
 // Register addresses and probe value: NetBSD grtworeg.h revision 1.2
 // (2005-12-11), memory map and HQ2_MYSTERY. Only hardware facts are used.
 // Shared RAM uses the machine's big-endian byte order. Subword accesses

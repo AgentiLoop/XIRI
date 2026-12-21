@@ -35,7 +35,8 @@ usage: xiri [options]
   --full-speed           with --window, run as fast as the host allows
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
-                         It shows the boot PROM's text console only: IRIX cannot use it yet
+                         PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
+                         IRIS GL and OpenGL programs do not. IRIX must be installed with the board fitted
   --xs24-probe           trace of GR2 accesses without a window, stopping at the first unsupported one;
                          prints the first 4096 from the PROM and the first 4096 from later software;
                          defaults to 100M instructions
@@ -150,7 +151,7 @@ if configuration.usesExperimentalXS24 && !runsXS24Probe {
         FileHandle.standardError.write("xiri: --xs24 requires --prom and cannot use --kernel or --no-graphics\n".data(using: .utf8)!)
         exit(2)
     }
-    FileHandle.standardError.write("xiri: experimental XS24 board: boot PROM text console only\n".data(using: .utf8)!)
+    FileHandle.standardError.write("xiri: experimental XS24 board: text consoles and the X server draw; GL programs do not\n".data(using: .utf8)!)
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
