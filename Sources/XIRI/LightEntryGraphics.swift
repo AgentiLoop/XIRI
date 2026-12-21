@@ -57,7 +57,12 @@ public final class LightEntryGraphics: MemoryMappedDevice {
     public private(set) var frameBuffer = [UInt8](repeating: 0, count: 1024 * 768)
     /// Four 256-entry Bt479 palette banks as 0x00RRGGBB.
     public var palette = [UInt32](repeating: 0, count: 1024)
-    public private(set) var frameBufferGeneration: UInt64 = 0
+    public var frameBufferGeneration: UInt64 {
+        frameBufferLock.lock(); defer { frameBufferLock.unlock() }
+        return generation
+    }
+    // Written only while frameBufferLock is held.
+    private var generation: UInt64 = 0
     let frameBufferLock = NSLock()
 
     var commandRegister: UInt32 = 0
@@ -303,14 +308,14 @@ public final class LightEntryGraphics: MemoryMappedDevice {
             case 4: videoControllerAddress = (videoControllerAddress & 0xff00) | Int(byteValue)
             case 6:
                 videoControllerSystemControl = byteValue
-                frameBufferGeneration &+= 1
+                generation &+= 1
             default:
                 let element = Int(functionSelect)
                 let mask = element == 0 ? LightEntryGraphics.videoControllerRegisterMask(address: videoControllerAddress) : 0xff
                 let address = element == 2 ? videoControllerAddress & 0x7fff : videoControllerAddress
                 videoControllerElements[element][address] = byteValue & mask
                 videoControllerAddress = (videoControllerAddress + 1) & 0xffff
-                if element <= 2 { frameBufferGeneration &+= 1 }
+                if element <= 2 { generation &+= 1 }
             }
         case 0x58:
             switch functionSelect {
@@ -332,17 +337,17 @@ public final class LightEntryGraphics: MemoryMappedDevice {
                     } else if bank < 4 {
                         palette[bank * 256 + colorMapWriteAddress] = color
                     }
-                    frameBufferGeneration &+= 1
+                    generation &+= 1
                     colorMapWriteComponent = 0
                     colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
                 }
             case 2:
                 colorMapPixelMask = byteValue
-                frameBufferGeneration &+= 1
+                generation &+= 1
             case 6:
                 colorMapControlRegisters[colorMapWriteAddress] = byteValue
                 colorMapWriteAddress = (colorMapWriteAddress + 1) & 0xff
-                frameBufferGeneration &+= 1
+                generation &+= 1
             default: break
             }
         default:
@@ -461,7 +466,7 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         } else {
             fillBlock()
         }
-        frameBufferGeneration &+= 1
+        generation &+= 1
     }
 
     func transferHostPixels(writing word: UInt32?) {
