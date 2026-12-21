@@ -87,6 +87,8 @@ extension LightEntryGraphics {
         var logicOperation: UInt32
         var writeMask: UInt8
         var offsetX: Int, offsetY: Int
+        /// Mask 0 is the window/scissor boundary; masks 1–3 describe visibility.
+        var windowMask: ScreenMask?
         var masks: [ScreenMask]
         var colorCompareFlags: UInt32
         /// aux1 DOUBLEBUF: the eight pixel planes hold two four-bit buffers,
@@ -106,6 +108,7 @@ extension LightEntryGraphics {
     func makePixelPipeline() -> PixelPipeline {
         let aux2 = auxiliaryTwo
         let window = configurationRegisterValues[0x6c >> 2]
+        var windowMask: ScreenMask?
         var masks = [ScreenMask]()
         if aux2 & 0xf != 0 {
             // smask1 lives on page 0, smask2-4 on page 1; x is right#left,
@@ -118,16 +121,18 @@ extension LightEntryGraphics {
             ]
             for index in 0..<4 where aux2 & (1 << UInt32(index)) != 0 {
                 let (x, y) = registers[index]
-                masks.append(ScreenMask(left: Int(x & 0xffff), right: Int(x >> 16), top: Int(y & 0xffff), bottom: Int(y >> 16),
-                                        drawsInside: aux2 & (0x10 << UInt32(index)) != 0,
-                                        clipIdentifierSet: UInt8((aux2 >> UInt32(8 + 4 * index)) & 0xf)))
+                let mask = ScreenMask(left: Int(x & 0xffff), right: Int(x >> 16), top: Int(y & 0xffff), bottom: Int(y >> 16),
+                                      drawsInside: aux2 & (0x10 << UInt32(index)) != 0,
+                                      clipIdentifierSet: UInt8((aux2 >> UInt32(8 + 4 * index)) & 0xf))
+                if index == 0 { windowMask = mask } else { masks.append(mask) }
             }
         }
         let aux1 = drawingRegisterValues[1]
         let planes = Int((aux2 >> 29) & 3)
         return PixelPipeline(planes: planes, logicOperation: commandRegister >> 28,
                              writeMask: UInt8(truncatingIfNeeded: drawingRegisterValues[0x78 >> 2]),
-                             offsetX: Int(window >> 16) - 0x800, offsetY: Int(window & 0xffff) - 0x800, masks: masks,
+                             offsetX: Int(window >> 16) - 0x800, offsetY: Int(window & 0xffff) - 0x800,
+                             windowMask: windowMask, masks: masks,
                              colorCompareFlags: commandRegister & REXCommand.colorCompare != 0 ? (aux1 >> 6) & 7 : 0,
                              isDoubleBuffered: planes == 1 && aux1 & 0x20 != 0,
                              drawsBufferZero: aux1 & 0x04 != 0, drawsBufferOne: aux1 & 0x08 != 0,
@@ -196,6 +201,11 @@ extension LightEntryGraphics {
         let screenX = x + pipeline.offsetX, screenY = y + pipeline.offsetY
         guard screenX >= 0 && screenX < LightEntryGraphics.screenWidth && screenY >= 0 && screenY < LightEntryGraphics.screenHeight else { return }
         let index = screenY * LightEntryGraphics.screenWidth + screenX
+        if let mask = pipeline.windowMask {
+            let inside = screenX >= mask.left && screenX <= mask.right && screenY >= mask.top && screenY <= mask.bottom
+            let clipIdentifierBit = UInt8(1) << clipIdentifierBuffer[index]
+            guard inside == mask.drawsInside && mask.clipIdentifierSet & clipIdentifierBit != 0 else { return }
+        }
         if !pipeline.masks.isEmpty {
             let clipIdentifierBit = UInt8(1) << clipIdentifierBuffer[index]
             var passes = false
