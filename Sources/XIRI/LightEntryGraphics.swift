@@ -454,31 +454,10 @@ public final class LightEntryGraphics: MemoryMappedDevice {
         return drawsOverlay ? overlayBuffer[index] : frameBufferStorage[index]
     }
 
-    // NetBSD lightreg.h defines source-copy as 0x30000000. The remaining
-    // high-nibble encodings follow the standard 16-operation raster truth table;
-    // their mapping to LG1 is a model assumption, not hardware-verified.
+    // Preserve the established source-copy behavior. Applying an unverified
+    // high-nibble truth table cleared drawing commands used by IRIX to black.
     func rasterPixel(_ x: Int, _ y: Int, _ source: UInt8) {
-        let destination = pixel(x, y)
-        let result: UInt8
-        switch commandRegister >> 28 {
-        case 0: result = 0
-        case 1: result = source & destination
-        case 2: result = source & ~destination
-        case 3: result = source
-        case 4: result = ~source & destination
-        case 5: result = destination
-        case 6: result = source ^ destination
-        case 7: result = source | destination
-        case 8: result = ~(source | destination)
-        case 9: result = ~(source ^ destination)
-        case 10: result = ~destination
-        case 11: result = source | ~destination
-        case 12: result = ~source
-        case 13: result = ~source | destination
-        case 14: result = ~(source & destination)
-        default: result = 0xff
-        }
-        plot(x, y, result)
+        plot(x, y, source)
     }
 
     func executeCommand(triggeredByRegister register: UInt32, value: UInt32?) {
