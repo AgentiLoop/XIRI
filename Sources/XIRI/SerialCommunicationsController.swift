@@ -10,8 +10,10 @@
 // RR0 status, RR3 interrupt-pending bits (readable on channel A only),
 // WR14 local loopback (used by the PROM's keyboard/mouse diagnostic) and
 // the 85C30's WR7' with extended read-back of WR3/4/5/10.
-// Characters are transferred to and from the host immediately; baud-rate
-// timing is not modelled.
+// Transmitted characters reach the host immediately. Received ones may be
+// spaced in time (receiveCharacterInterval): a driver that empties the
+// receiver until it reports nothing more would otherwise take a pasted text
+// in one interrupt, which stopped IRIX's console for good.
 
 import Foundation
 
@@ -25,6 +27,10 @@ public final class SerialChannel {
     var receiveQueue: [UInt8] = []
     var hostInputQueue: [UInt8] = []
     let hostInputLock = NSLock()
+    /// Instructions between two characters from the host; 0 is no wait.
+    public var receiveCharacterInterval: UInt64 = 0
+    private var currentInstructionCount: UInt64 = 0
+    private var nextCharacterInstructionCount: UInt64 = 0
     var transmitInterruptPending = false
     var receiveInterruptPending = false
     var externalStatusInterruptPending = false
@@ -58,10 +64,18 @@ public final class SerialChannel {
     var receiveInterruptsEnabled: Bool { (writeRegisters[1] & 0x18) != 0 }
     var transmitInterruptsEnabled: Bool { (writeRegisters[1] & 0x02) != 0 }
 
+    func advance(toInstructionCount instructionCount: UInt64) {
+        currentInstructionCount = instructionCount
+        moveHostInputIntoReceiver()
+    }
+
     func moveHostInputIntoReceiver() {
-        guard receiveQueue.isEmpty else { return }
+        guard receiveQueue.isEmpty, currentInstructionCount >= nextCharacterInstructionCount else { return }
         hostInputLock.lock()
-        if !hostInputQueue.isEmpty { receiveQueue.append(hostInputQueue.removeFirst()) }
+        if !hostInputQueue.isEmpty {
+            receiveQueue.append(hostInputQueue.removeFirst())
+            nextCharacterInstructionCount = currentInstructionCount + receiveCharacterInterval
+        }
         hostInputLock.unlock()
         if !receiveQueue.isEmpty && receiveInterruptsEnabled { receiveInterruptPending = true }
     }
@@ -96,8 +110,8 @@ public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevi
     func updateInterruptLine() { interruptLineSetter?(isInterruptAsserted) }
 
     public func advanceEmulatedTime(toInstructionCount currentInstructionCount: UInt64) {
-        channelA.moveHostInputIntoReceiver()
-        channelB.moveHostInputIntoReceiver()
+        channelA.advance(toInstructionCount: currentInstructionCount)
+        channelB.advance(toInstructionCount: currentInstructionCount)
         updateInterruptLine()
     }
 

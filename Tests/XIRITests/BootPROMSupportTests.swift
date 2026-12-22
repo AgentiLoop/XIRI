@@ -79,6 +79,29 @@ final class BootPROMSupportTests: XCTestCase {
         XCTAssertEqual(readValue, 0x0123)
     }
 
+    /// A burst from the host arrives at line speed: a driver that empties the
+    /// receiver in one interrupt takes one character, not all of them.
+    func testHostInputReachesTheReceiverAtLineSpeed() {
+        let controller = SerialCommunicationsController()
+        controller.channelB.receiveCharacterInterval = 100
+        controller.channelB.enqueueHostInput([1, 2, 3])
+        func take() -> [UInt64] {
+            var taken = [UInt64]()
+            while (controller.readRegister(offset: 0x3, byteCount: 1) ?? 0) & 1 != 0 {
+                taken.append(controller.readRegister(offset: 0x7, byteCount: 1) ?? 0)
+            }
+            return taken
+        }
+        controller.advanceEmulatedTime(toInstructionCount: 10)
+        XCTAssertEqual(take(), [1])
+        controller.advanceEmulatedTime(toInstructionCount: 109)
+        XCTAssertEqual(take(), [])
+        controller.advanceEmulatedTime(toInstructionCount: 110)
+        XCTAssertEqual(take(), [2])
+        controller.advanceEmulatedTime(toInstructionCount: 500)
+        XCTAssertEqual(take(), [3])
+    }
+
     func testSerialControllerExtendedReadBack() {
         let controller = SerialCommunicationsController()
         func writeControl(_ register: UInt8, _ value: UInt8) {

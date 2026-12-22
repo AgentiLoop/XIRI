@@ -187,6 +187,10 @@ public final class IndigoMachine {
         }
         keyboardMouseSerialController.interruptLineSetter = serialInterruptUpdater
         serialPortsController.interruptLineSetter = serialInterruptUpdater
+        // Ten bits a character at 9600 baud, IRIX's console rate.
+        for channel in [serialPortsController.channelA, serialPortsController.channelB] {
+            channel.receiveCharacterInterval = 1042 * EmulatedTimeBase.processorInstructionsPerMicrosecond
+        }
 
         processor.firmwareServiceCallHandler = { [unowned self] processor, serviceNumber in
             firmware.handleServiceCall(processor, serviceNumber: serviceNumber)
