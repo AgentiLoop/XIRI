@@ -24,6 +24,8 @@ struct WindowCopyPresentationGate {
     private var pendingSince: TimeInterval?
     private var lastChange: TimeInterval = 0
 
+    private(set) var shouldBlank = false
+
     mutating func shouldPresent(generation: UInt64, copyCount: Int, now: TimeInterval) -> Bool {
         let initialized = observedGeneration != nil
         if initialized, copyCount != observedCopyCount, pendingSince == nil {
@@ -35,10 +37,14 @@ struct WindowCopyPresentationGate {
         observedGeneration = generation
         observedCopyCount = copyCount
         guard let start = pendingSince else { return true }
-        // The captured copy/expose transition lasted 0.43 s with screenshot sampling.
-        // Keep a short grace period as well as a quiet interval; cap continuous redraws.
-        guard (now - start >= 0.5 && now - lastChange >= 0.1) || now - start >= 1.0 else { return false }
+        // A live Showcase repaint can outlast the retention bound. Blank rather
+        // than publish unfinished pixels; restore only after the quiet interval.
+        guard now - start >= 0.5 && now - lastChange >= 0.1 else {
+            shouldBlank = now - start >= 1.0
+            return false
+        }
         pendingSince = nil
+        shouldBlank = false
         return true
     }
 }
@@ -151,17 +157,33 @@ final class IndigoScreenView: NSView {
 
     private var presentationGate = WindowCopyPresentationGate()
 
+    private func deferPresentation() {
+        guard presentationGate.shouldBlank else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = nil
+        layer?.backgroundColor = NSColor.black.cgColor
+        CATransaction.commit()
+        lastDrawnGeneration = .max
+    }
+
     func refreshIfChanged() {
         let generation = machine.screenImageSource.frameBufferGeneration
         if let graphics = machine.expressGraphics {
             guard presentationGate.shouldPresent(generation: generation,
-                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else { return }
+                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else {
+                deferPresentation()
+                return
+            }
         }
         guard generation != lastDrawnGeneration else { return }
         guard let image = ScreenshotWriter.makeImage(displaySource) else { return }
         if let graphics = machine.expressGraphics {
             guard presentationGate.shouldPresent(generation: graphics.frameBufferGeneration,
-                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else { return }
+                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else {
+                deferPresentation()
+                return
+            }
         }
         lastDrawnGeneration = generation
         CATransaction.begin()
