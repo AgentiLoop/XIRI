@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bounded, acknowledged serial commands for an existing disposable XIRI guest.
 
-The guest must already be at a csh prompt with history expansion disabled.
+The guest must already be at a csh prompt. Transfers disable history expansion
+before sending uuencoded data, which can contain exclamation marks.
 Transfers use uudecode, not binary printf. Successful commands do not establish
 render completion; independently verify transferred bytes before loading code.
 """
@@ -67,6 +68,7 @@ def transfer_commands(data, destination):
     lines += ["`", "end"]
     commands = ["printf '%s\\012' " + shlex.quote(line) + (" > " if i == 0 else " >> ") + encoded
                 for i, line in enumerate(lines)]
+    commands = ["set histchars = ''"] + commands
     commands += ["uudecode " + encoded, "sync"]
     for command in commands:
         control_line(command, "X6_000000000000")
@@ -92,7 +94,8 @@ def self_test():
             assert acknowledgment(stream.read(), token) == 0
     data = bytes(range(256)) + b"\0" * 80
     commands = transfer_commands(data, "/tmp/xiri-transfer-test")
-    lines = [shlex.split(command)[2] for command in commands[:-2]]
+    assert commands[0] == "set histchars = ''"
+    lines = [shlex.split(command)[2] for command in commands[1:-2]]
     decoded = b"".join(binascii.a2b_uu(line) for line in lines[1:-2])
     assert decoded == data
     for command in ("echo bad\n", "echo bad\r", "echo bad\0", r"echo bad\n", "x" * 241):
