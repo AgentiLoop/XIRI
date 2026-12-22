@@ -1,0 +1,24 @@
+#Inventor V2.0 ascii
+# Count notifications rather than elapsed wall-clock intervals.
+# Experimental: the full capture sequence must verify one step per gate release.
+Separator {
+  OrthographicCamera { position 0 0 8 height 5 }
+  LightModel { model BASE_COLOR }
+  Rotation {
+    rotation = ComposeRotation {
+      axis 0 0 1
+      angle = Calculator {
+        a = Counter {
+          min 0 max 3 step 1
+          trigger = ElapsedTime { }.timeOut
+        }.output
+        expression "oa = a * 1.5707963267948966"
+      }.oa
+    }.rotation
+  }
+  Material { diffuseColor 1 0.15 0.05 }
+  Cube { width 3 height 0.6 depth 0.2 }
+  Translation { translation 1 0.8 0 }
+  Material { diffuseColor 0.05 1 0.2 }
+  Cone { bottomRadius 0.4 height 1 }
+}
