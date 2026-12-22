@@ -18,6 +18,31 @@ private final class MetalScreenImageSource: IndigoScreenImageSource {
         renderer.render(graphics) ?? graphics.renderTrueColorPixels()
     }
 }
+struct WindowCopyPresentationGate {
+    private var observedGeneration: UInt64?
+    private var observedCopyCount = 0
+    private var pendingSince: TimeInterval?
+    private var lastChange: TimeInterval = 0
+
+    mutating func shouldPresent(generation: UInt64, copyCount: Int, now: TimeInterval) -> Bool {
+        let initialized = observedGeneration != nil
+        if initialized, copyCount != observedCopyCount, pendingSince == nil {
+            pendingSince = now
+        }
+        if generation != observedGeneration || copyCount != observedCopyCount {
+            lastChange = now
+        }
+        observedGeneration = generation
+        observedCopyCount = copyCount
+        guard let start = pendingSince else { return true }
+        // Coalesce copy/expose bursts, but never starve continuously drawing applications.
+        guard now - lastChange >= 0.1 || now - start >= 0.25 else { return false }
+        pendingSince = nil
+        return true
+    }
+}
+
+
 
 final class IndigoScreenView: NSView {
     let machine: IndigoMachine
@@ -123,11 +148,25 @@ final class IndigoScreenView: NSView {
     override func otherMouseDown(with event: NSEvent) { sendMouseButton(event, pressed: true) }
     override func otherMouseUp(with event: NSEvent) { sendMouseButton(event, pressed: false) }
 
+    private var presentationGate = WindowCopyPresentationGate()
+
     func refreshIfChanged() {
         let generation = machine.screenImageSource.frameBufferGeneration
+        if let graphics = machine.expressGraphics {
+            guard presentationGate.shouldPresent(generation: generation,
+                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else { return }
+        }
         guard generation != lastDrawnGeneration else { return }
+        guard let image = ScreenshotWriter.makeImage(displaySource) else { return }
+        if let graphics = machine.expressGraphics {
+            guard presentationGate.shouldPresent(generation: graphics.frameBufferGeneration,
+                copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else { return }
+        }
         lastDrawnGeneration = generation
-        layer?.contents = ScreenshotWriter.makeImage(displaySource)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        CATransaction.commit()
     }
 
     override func keyDown(with event: NSEvent) {
