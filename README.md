@@ -67,7 +67,9 @@ Retained validation reports describe:
 - [Nine ordered, gated animation states after guest glFinish return](Tests/XS24Probe/FINISH_ANIMATION.md), not continuous-animation or independent completion proof.
 - [Buttonfly animation observations](Tests/XS24Probe/BUTTONFLY_ANIMATION.md).
 
-**Still unverified:** continuous 24-bit animation correctness, complete guest completion semantics, double-buffered OpenGL, blended transparency, comprehensive input/navigation and full OpenGL conformance. The `trace_finish.py` diagnostic is work in progress: its host self-test passes, but its new guest trace has not been completed.
+**3D drawing:** blending with every GR2 factor, dithering of 12-bit and narrower colour, wide, stippled and smoothed lines, point sizes, user clip planes, concave polygons, local lights, spotlights, two-sided materials, fog, depth cueing, and pixel rectangles in both directions. GR2 has no texture unit and an XS24 no Z-buffer: IRIX's own libraries texture and depth-test on the CPU and send finished pixels, which XIRI draws. IRIX 5.3's Electropaint and textured, transparent, fogged and spotlit Inventor scenes send no command XIRI refuses, and the 5.3 million command words recorded from them give the same pixels in Metal and in software. Not modelled: the NURBS evaluators, volume and CMYK pixel modes, stencil planes.
+
+**Still unverified:** continuous 24-bit animation correctness, complete guest completion semantics, double-buffered OpenGL against a real Indigo, comprehensive input/navigation and full OpenGL conformance. The `trace_finish.py` diagnostic is work in progress: its host self-test passes, but its new guest trace has not been completed.
 
 See [XS24.md](XS24.md) for the development record. Reports describe specific test setups and may reference local temporary evidence that is not bundled with this repository.
 

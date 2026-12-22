@@ -290,7 +290,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     }
 
     private func readDMADataPort() -> UInt64? {
-        guard let next = windowSystemCommandInterpreter.nextDMAReadWord() else { return nil }
+        guard let next = windowSystemCommandInterpreter.nextDMAReadWord() ?? geometryCommandInterpreter.nextDMAReadWord() else { return nil }
         if next.isLastWord { commandEngine.raiseFinishFlagTwo() }
         return UInt64(next.word)
     }

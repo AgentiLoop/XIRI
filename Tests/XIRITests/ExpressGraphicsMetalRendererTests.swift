@@ -157,18 +157,42 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
         send(0x01f, [number(0...1)] + (0..<32).map { _ in anyWord() })
         write(0x40000 + 0x03b * 4, 0)
         for value in [0, Float(width - 1), 0, Float(height - 1), 0, 1] { write(0x40000 + 0x1df * 4, value.bitPattern) }
+        send(0x026, [number(0...3) == 0 ? 1 : 0])
+        send(0x025, [number(0...1), number(0...5), number(0...5)])
+        send(0x011, [number(0...1)])
+        send(0x016, [number(0...2) == 0 ? anyWord() & 0xffff : 0xffff, 0])
+        send(0x018, [number(1...4)])
+        send(0x017, [number(0...2) == 0 ? number(2...9) : 1, 0])
+        send(0x18f, [number(0...2) == 0 ? number(2...9) : 1])
+        send(0x021, [number(0...1)])
+        send(0x022, [number(0...1)])
+        send(0x01d, [number(0...1)])
         send(0x03c, number(0...2) == 0 ? [number(0...100), number(0...100), number(50...500), number(50...400)] : [0, 0, 0x7ff, 0x7ff])
     }
 
     private func sendVertex() {
         if number(0...3) == 0 { port(0x3030, [fraction(0...4100)]) }
-        port(0x1913, [fraction(-0.1...1.1), fraction(0...1), fraction(0...1)])
+        port(0x2113, [fraction(-0.1...1.1), fraction(0...1), fraction(0...1), fraction(0...1)])
         // Some lie outside the view volume and are clipped.
         port(0x1063, [fraction(-1.4...1.4), fraction(-1.4...1.4)])
     }
 
     private func drawWithGeometry() {
-        switch number(0...7) {
+        switch number(0...9) {
+        case 8:
+            // A span of finished pixels, as textured primitives arrive.
+            port(0x029, [6144 + fraction(-20...400), 1, 6144 + fraction(-5...300), 0, 0, 0])
+            for _ in 0..<30 {
+                if number(0...5) == 0 { write(0x40000 + 0x02d * 4, 0) }
+                write(0x40000 + 0x682a * 4, anyWord())
+            }
+        case 9:
+            // A row of pixels through the FIFO, zoomed, in either direction.
+            port(0x0bb, [0, fraction(1...3.9), 1])
+            send(0x0b1, [0])
+            send(0x071, (0..<16).map { _ in anyWord() })
+            send(0x0b2, [number(-20...300), number(-5...300), 16, 16, number(0...1)])
+            send(0x0b3, [0])
         case 0:
             send(0x09e, [0])
         case 1, 2, 3:

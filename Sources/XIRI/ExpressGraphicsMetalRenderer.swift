@@ -50,14 +50,14 @@ final class ExpressGraphicsMetalContext {
 
 final class ExpressGraphicsMetalRenderer {
     enum Kind: UInt32 {
-        case box = 0, flatPolygon, shadedTriangle, line, windowSystemLine, bitmap, tile, imageRow, sourceRun
+        case box = 0, flatPolygon, shadedTriangle, line, windowSystemLine, bitmap, tile, imageRow, sourceRun, smoothLine
     }
 
     private static let width = ExpressGraphicsFrameBuffer.width, height = ExpressGraphicsFrameBuffer.height
     private static let tileSize = 32
     private static let tileColumns = width / tileSize, tileRows = height / tileSize
     private static let tileCount = tileColumns * tileRows
-    private static let recordWordCount = 20
+    private static let recordWordCount = 21
     private static let none = UInt32.max
     private static let recordCapacity = 4096
     private static let dataCapacity = 1 << 18
@@ -145,10 +145,12 @@ final class ExpressGraphicsMetalRenderer {
 
     /// Bounds are screen pixels with y up, right and top exclusive; the
     /// caller may pass more than the screen. False when nothing is covered.
+    /// With a style (ExpressGraphicsFragmentStyle.shaderWord) the source is a
+    /// packed colour, else the planes themselves.
     @discardableResult
     func draw(_ kind: Kind, left: Int, bottom: Int, right: Int, top: Int, source: UInt32, writeMask: UInt32,
               rasterOperation: UInt32, clip: [UInt32] = [], stipple: [UInt32] = [], tile: [UInt32] = [],
-              data: [UInt32] = [], parameters: [UInt32] = []) -> Bool {
+              data: [UInt32] = [], parameters: [UInt32] = [], style: UInt32 = 0) -> Bool {
         let left = max(left, 0), bottom = max(bottom, 0)
         let right = min(right, Self.width), top = min(top, Self.height)
         guard left < right, bottom < top, writeMask != 0 else { return false }
@@ -164,6 +166,7 @@ final class ExpressGraphicsMetalRenderer {
         record[5] = source; record[6] = writeMask; record[7] = rasterOperation & 0xf
         record[8] = clipOffset; record[9] = stippleOffset; record[10] = dataOffset
         for index in 0..<9 { record[11 + index] = index < parameters.count ? parameters[index] : 0 }
+        record[20] = style
         recordCount += 1
         recordedPrimitiveCount += 1
         plannedEntryCount += coveredTiles
@@ -172,12 +175,13 @@ final class ExpressGraphicsMetalRenderer {
 
     /// One pixel. Pixels that arrive from left to right in the same state
     /// share a record.
-    func drawPixel(x: Int, y: Int, source: UInt32, writeMask: UInt32, rasterOperation: UInt32, clip: [UInt32]) {
+    func drawPixel(x: Int, y: Int, source: UInt32, writeMask: UInt32, rasterOperation: UInt32, clip: [UInt32],
+                   style: UInt32 = 0) {
         guard x >= 0, x < Self.width, y >= 0, y < Self.height, writeMask != 0 else { return }
         if recordCount > firstRecordOfList, dataCount < Self.dataCapacity, plannedEntryCount < Self.entryCapacity {
             let batch = batches[batchIndex]
             let last = batch.words(batch.records) + (recordCount - 1) * Self.recordWordCount
-            if last[0] == Kind.sourceRun.rawValue, last[3] == UInt32(x), last[2] == UInt32(y), last[6] == writeMask,
+            if last[0] == Kind.sourceRun.rawValue, last[3] == UInt32(x), last[2] == UInt32(y), last[6] == writeMask, last[20] == style,
                last[7] == rasterOperation & 0xf, last[8] == (clip.isEmpty ? Self.none : kept[0].offset),
                clip.isEmpty || kept[0].words == clip, Int(last[10] + last[3] - last[1]) == dataCount {
                 batch.words(batch.data)[dataCount] = source
@@ -188,7 +192,7 @@ final class ExpressGraphicsMetalRenderer {
             }
         }
         draw(.sourceRun, left: x, bottom: y, right: x + 1, top: y + 1, source: 0, writeMask: writeMask,
-             rasterOperation: rasterOperation, clip: clip, data: [source])
+             rasterOperation: rasterOperation, clip: clip, data: [source], style: style)
     }
 
     /// Copies the planes of the write mask between boxes that may overlap.
@@ -326,6 +330,7 @@ final class ExpressGraphicsMetalRenderer {
         uint kind; int left, bottom, right, top;
         uint source, writeMask, operation, clip, stipple, data;
         int p[9];
+        uint style;
     };
 
     uint combine(uint operation, uint s, uint d) {
@@ -351,20 +356,78 @@ final class ExpressGraphicsMetalRenderer {
 
     uint eightBit(float value) { return uint(min(255.0f, max(0.0f, floor(value * 256.0f)))); }
 
-    // Colour to frame buffer planes, by visual type; red carries an index.
-    uint planes(uint visual, uint auxiliaryMask, float3 color) {
-        uint index = uint(max(0.0f, round(color.r)));
-        uint r = eightBit(color.r), g = eightBit(color.g), b = eightBit(color.b);
+    // Colours and planes as in ExpressGraphicsFragmentStyle; the style word
+    // is its shaderWord. A packed colour has red in the low byte; a colour
+    // index stands alone.
+    uint packedColor(uint style, float4 color) {
+        if (((style >> 12) & 15) >= 8) return uint(min(4095.0f, max(0.0f, round(color.r))));
+        return eightBit(color.r) | eightBit(color.g) << 8 | eightBit(color.b) << 16 | eightBit(color.a) << 24;
+    }
+
+    uint narrowed(uint value, uint bits, int threshold) {
+        uint dropped = 8 - bits, step = value >> dropped;
+        if (threshold < 0 || step >= (1u << bits) - 1) return step;
+        return int(((value & ((1u << dropped) - 1)) * 16) >> dropped) > threshold ? step + 1 : step;
+    }
+
+    uint colorOfWord(uint word, uint visual, uint buffer) {
         switch (visual) {
-        case 8: return (index & 15) << 24;
-        case 11: return ((auxiliaryMask & 12) != 0 ? (index << 2) & 12 : index & 3) << 24;
-        case 9: return (index & 255) * 0x0101;
-        case 10: return (index & 4095) * 0x1001;
-        case 0: return ((r >> 7) << 3 | (g >> 6) << 1 | b >> 7) * 0x11;
-        case 1: return ((r >> 5) << 5 | (b >> 6) << 3 | g >> 5) * 0x0101;
-        case 2: return (r >> 4 | (g >> 4) << 4 | (b >> 4) << 8) * 0x1001;
-        default: return r | g << 8 | b << 16;
+        case 0: {
+            uint pixel = (word >> (4 * buffer)) & 15;
+            return (pixel >> 3) * 255 | (((pixel >> 1) & 3) * 0x55) << 8 | ((pixel & 1) * 255) << 16;
         }
+        case 1: {
+            uint pixel = (word >> (8 * buffer)) & 255, r = pixel >> 5, b = (pixel >> 3) & 3, g = pixel & 7;
+            return (r << 5 | r << 2 | r >> 1) | (g << 5 | g << 2 | g >> 1) << 8 | (b * 0x55) << 16;
+        }
+        case 2: {
+            uint pixel = (word >> (12 * buffer)) & 0xfff;
+            return (pixel & 15) * 0x11 | (((pixel >> 4) & 15) * 0x11) << 8 | ((pixel >> 8) * 0x11) << 16;
+        }
+        default: return word & 0xffffff;
+        }
+    }
+
+    uint blendTerm(uint value, uint code, uint other, uint alpha) {
+        switch (code) {
+        case 0: return 0;
+        case 2: return value * other;
+        case 3: return value * (255 - other);
+        case 4: return value * alpha;
+        case 5: return value * (255 - alpha);
+        default: return value * 255;
+        }
+    }
+
+    constant int ditherThresholds[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+    uint gr2Finished(uint style, uint color, uint word, int x, int y) {
+        uint visual = (style >> 12) & 15, auxiliaryMask = (style >> 16) & 15;
+        if ((style & 2) != 0) {
+            uint there = colorOfWord(word, visual, (style >> 3) & 1), alpha = color >> 24, result = 0;
+            for (uint shift = 0; shift < 24; shift += 8) {
+                uint s = (color >> shift) & 255, d = (there >> shift) & 255;
+                uint sum = blendTerm(s, (style >> 4) & 15, d, alpha) + blendTerm(d, (style >> 8) & 15, s, alpha);
+                result |= min(255u, (sum + 127) / 255) << shift;
+            }
+            color = result;
+        }
+        int threshold = (style & 4) != 0 ? ditherThresholds[(y & 3) * 4 + (x & 3)] : -1;
+        uint r = color & 255, g = (color >> 8) & 255, b = (color >> 16) & 255;
+        switch (visual) {
+        case 8: return (color & 15) << 24;
+        case 11: return ((auxiliaryMask & 12) != 0 ? (color << 2) & 12 : color & 3) << 24;
+        case 9: return (color & 255) * 0x0101;
+        case 10: return (color & 4095) * 0x1001;
+        case 0: return (narrowed(r, 1, threshold) << 3 | narrowed(g, 2, threshold) << 1 | narrowed(b, 1, threshold)) * 0x11;
+        case 1: return (narrowed(r, 3, threshold) << 5 | narrowed(b, 2, threshold) << 3 | narrowed(g, 3, threshold)) * 0x0101;
+        case 2: return (narrowed(r, 4, threshold) | narrowed(g, 4, threshold) << 4 | narrowed(b, 4, threshold) << 8) * 0x1001;
+        default: return color & 0xffffff;
+        }
+    }
+
+    bool stippleAllows(device const uint *stipple, int step) {
+        return ((stipple[0] >> uint(((int(stipple[2]) + step) / int(stipple[1])) & 15)) & 1) != 0;
     }
 
     // Image and tile pixels to planes, by the window system's plane mode.
@@ -418,21 +481,23 @@ final class ExpressGraphicsMetalRenderer {
         case 2: {
             device const float *v = (device const float *)(data + r.data);
             float center = float(y) + 0.5f;
-            float4 crossing[3];
+            float crossing[3];
+            float4 colors[3];
             int count = 0;
             for (int i = 0; i < 3; ++i) {
-                device const float *a = v + i * 5, *b = v + (i == 2 ? 0 : i + 1) * 5;
+                device const float *a = v + i * 6, *b = v + (i == 2 ? 0 : i + 1) * 6;
                 if (a[1] == b[1] || center < min(a[1], b[1]) || center >= max(a[1], b[1])) continue;
                 float t = (center - a[1]) / (b[1] - a[1]);
-                float4 p = float4(a[0], a[2], a[3], a[4]), q = float4(b[0], b[2], b[3], b[4]);
-                crossing[count++] = p + (q - p) * t;
+                float4 p = float4(a[2], a[3], a[4], a[5]), q = float4(b[2], b[3], b[4], b[5]);
+                crossing[count] = a[0] + (b[0] - a[0]) * t;
+                colors[count++] = p + (q - p) * t;
             }
             if (count != 2) return false;
-            bool ordered = crossing[0].x <= crossing[1].x;
-            float4 left = ordered ? crossing[0] : crossing[1], right = ordered ? crossing[1] : crossing[0];
-            if (!(left.x < right.x) || x < int(ceil(left.x - 0.5f)) || x >= int(ceil(right.x - 0.5f))) return false;
-            float t = (float(x) + 0.5f - left.x) / (right.x - left.x);
-            source = planes(uint(r.p[0]), uint(r.p[1]), left.yzw + (right.yzw - left.yzw) * t);
+            int first = crossing[0] <= crossing[1] ? 0 : 1;
+            float left = crossing[first], right = crossing[1 - first];
+            if (!(left < right) || x < int(ceil(left - 0.5f)) || x >= int(ceil(right - 0.5f))) return false;
+            float t = (float(x) + 0.5f - left) / (right - left);
+            source = packedColor(r.style, colors[first] + (colors[1 - first] - colors[first]) * t);
             return true;
         }
         case 3: {
@@ -443,11 +508,13 @@ final class ExpressGraphicsMetalRenderer {
             int step = alongX ? (dx < 0 ? r.p[0] - x : x - r.p[0]) : (dy < 0 ? r.p[1] - y : y - r.p[1]);
             if (step < 0 || step > count) return false;
             float t = count == 0 ? 0.0f : float(step) / float(count);
-            if (x != r.p[0] + int(round(float(dx) * t)) || y != r.p[1] + int(round(float(dy) * t))) return false;
+            int across = alongX ? y - (r.p[1] + int(round(float(dy) * t))) : x - (r.p[0] + int(round(float(dx) * t)));
+            if (across < -((r.p[5] - 1) / 2) || across > r.p[5] / 2) return false;
+            if (r.p[6] != 0 && !stippleAllows(data + r.data + 8, step)) return false;
             if (r.p[4] != 0) {
                 device const float *c = (device const float *)(data + r.data);
-                float3 from = float3(c[0], c[1], c[2]), to = float3(c[3], c[4], c[5]);
-                source = planes(uint(r.p[5]), uint(r.p[6]), from + (to - from) * t);
+                float4 from = float4(c[0], c[1], c[2], c[3]), to = float4(c[4], c[5], c[6], c[7]);
+                source = packedColor(r.style, from + (to - from) * t);
             }
             return true;
         }
@@ -487,6 +554,25 @@ final class ExpressGraphicsMetalRenderer {
             source = imagePlanes(r.p[5], pixel, r.source);
             return true;
         }
+        case 9: {
+            // Coverage along the shorter side, through alpha or an index.
+            device const float *c = (device const float *)(data + r.data), *e = c + 11;
+            float dx = e[2] - e[0], dy = e[3] - e[1];
+            bool alongX = abs(dx) >= abs(dy);
+            float length = alongX ? dx : dy, slope = alongX ? dy : dx;
+            if (length == 0.0f) return false;
+            float along = float(alongX ? x : y) + 0.5f - (alongX ? e[0] : e[1]), t = along / length;
+            if (!(t >= 0.0f && t < 1.0f) || !stippleAllows(data + r.data + 8, int(abs(along)))) return false;
+            float distance = abs(float(alongX ? y : x) + 0.5f - ((alongX ? e[1] : e[0]) + slope * t));
+            float coverage = min(1.0f, max(0.0f, float(r.p[0]) * 0.5f + 0.5f - distance));
+            if (coverage <= 0.0f) return false;
+            float4 from = float4(c[0], c[1], c[2], c[3]), to = float4(c[4], c[5], c[6], c[7]);
+            float4 color = from + (to - from) * t;
+            if (((r.style >> 12) & 15) >= 8) color.r = floor(color.r / 16.0f) * 16.0f + floor(coverage * 15.0f + 0.5f);
+            else color.a *= coverage;
+            source = packedColor(r.style, color);
+            return true;
+        }
         default:
             source = data[r.data + uint(x - r.left)];
             return true;
@@ -510,6 +596,7 @@ final class ExpressGraphicsMetalRenderer {
                 uint row = uint(y - int(stipple[1])) & 31, column = uint(x - int(stipple[0])) & 31;
                 if ((stipple[2 + row] & (0x80000000u >> column)) == 0) continue;
             }
+            if (r.style != 0) source = gr2Finished(r.style, source, pixel, x, y);
             pixel = (pixel & ~r.writeMask) | (combine(r.operation, source, pixel) & r.writeMask);
             if ((r.writeMask & 0xffffff) != 0) painted[index] = 1;
         }
