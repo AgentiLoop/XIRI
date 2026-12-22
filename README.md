@@ -57,7 +57,7 @@ The LG1 implementation includes the REX raster engine, VC1 display controller, c
 
 ### Experimental XS24 / GR2
 
-The current model interprets graphics commands in Swift; downloaded HQ2/GE microcode is stored, **not executed**. Coverage includes window clipping, matrices, basic geometry, fragments, glyphs, pixel DMA and completion-latch regression tests.
+The current model decodes graphics commands and transforms vertices in Swift, and draws all 2D and 3D pixels in a Metal compute shader (`ExpressGraphicsMetalRenderer.swift`); `--software-render`, or a Mac without a suitable GPU, uses the matching CPU path. Textures, blending and depth are not modelled; downloaded HQ2/GE microcode is stored, **not executed**. Coverage includes window clipping, matrices, basic geometry, fragments, glyphs, pixel DMA and completion-latch regression tests.
 
 Retained validation reports describe:
 

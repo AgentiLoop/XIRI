@@ -320,6 +320,33 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
                                 writeMask: write.writeMask, rasterOperation: rasterOperation)
     }
 
+    private func word(_ value: Int) -> UInt32 { UInt32(truncatingIfNeeded: value) }
+
+    /// Records a primitive for the Metal renderer in the raster state set
+    /// here. y counts down; right and bottom are exclusive.
+    private func record(_ kind: ExpressGraphicsMetalRenderer.Kind, leftX: Int, topY: Int, rightX: Int, bottomY: Int,
+                        source: (source: UInt32, writeMask: UInt32), tile: [UInt32] = [], data: [UInt32] = [],
+                        parameters: [UInt32] = [], frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        let height = ExpressGraphicsFrameBuffer.height
+        if frameBuffer.renderer?.draw(kind, left: leftX, bottom: height - bottomY, right: rightX, top: height - topY,
+                                      source: source.source, writeMask: source.writeMask, rasterOperation: rasterOperation,
+                                      tile: tile, data: data, parameters: parameters) == true {
+            frameBuffer.noteChange()
+        }
+    }
+
+    /// How the shader turns image pixels into planes; the cases of
+    /// `planeWrite` for an image pixel, 5 being one source for all.
+    private var imageConversion: UInt32 {
+        if clippingIdentifierWrite & 0xf000 != 0 { return 5 }
+        switch planeGroupMode & 0xff {
+        case 8: return 1
+        case 0xb: return auxiliaryPlaneWriteMask & 0xc != 0 ? 2 : 3
+        case 2: return 4
+        default: return 0
+        }
+    }
+
     /// Up to thirty-two pixels; the most significant pattern bit is the
     /// leftmost pixel. Only set bits are drawn.
     private func drawPatternedRun(leftX: Int, y: Int, width: Int, pattern: UInt32, pixel: UInt32,
@@ -436,6 +463,16 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         let pixelsPerWord = asStipple ? 32 : tilePixelFormat == 2 ? 4 : tilePixelFormat == 1 ? 2 : 1
         let bitsPerPixel = UInt32(32 / pixelsPerWord)
         let wordsPerRow = (tileWidth + pixelsPerWord - 1) / pixelsPerWord
+        if frameBuffer.renderer != nil {
+            let source = asStipple ? planeWrite(forPixel: colorForSetBits) : planeWrite(forPixel: 0, isImagePixel: true)
+            let conversion = asStipple ? (stippleDrawsClearBits ? 7 : 6) : imageConversion
+            record(.tile, leftX: firstX, topY: firstY, rightX: endX, bottomY: endY, source: source,
+                   tile: tileWords.isEmpty ? [0] : tileWords,
+                   parameters: [word(originX), word(originY), word(tileWidth), word(tileHeight), word(pixelsPerWord),
+                                word(wordsPerRow), word(tileWords.count), conversion,
+                                planeWrite(forPixel: colorForClearBits).source], frameBuffer: &frameBuffer)
+            return
+        }
         func tilePixel(_ x: Int, _ y: Int) -> UInt32 {
             // Remainders that are never negative, whatever side of the origin.
             let tileX = ((x - originX) % tileWidth + tileWidth) % tileWidth
@@ -472,6 +509,15 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         guard (0...64).contains(width), rowCount >= 0 else { return false }
         let rowCapacity = width <= 16 ? bitmapWords.count * 2 : width <= 32 ? bitmapWords.count : bitmapWords.count / 2
         guard rowCount <= rowCapacity else { return false }
+        if frameBuffer.renderer != nil {
+            let rows = width > 16 ? bitmapWords
+                : (0..<rowCount).map { $0 % 2 == 0 ? bitmapWords[$0 / 2] & 0xffff_0000 : bitmapWords[$0 / 2] << 16 }
+            record(.bitmap, leftX: leftX, topY: topY, rightX: leftX + width, bottomY: topY + rowCount,
+                   source: planeWrite(forPixel: colorForSetBits), data: rows,
+                   parameters: [word(leftX), word(ExpressGraphicsFrameBuffer.height - 1 - topY), width > 32 ? 2 : 1, word(-1)],
+                   frameBuffer: &frameBuffer)
+            return true
+        }
         for row in 0..<rowCount {
             let firstHalf: UInt32, secondHalf: UInt32
             if width <= 16 {
@@ -532,6 +578,11 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         case .solidRectangles:
             let firstY = max(record[1], 0), endY = min(record[3], ExpressGraphicsFrameBuffer.height)
             guard firstY < endY else { return }
+            if frameBuffer.renderer != nil {
+                self.record(.box, leftX: record[0], topY: firstY, rightX: record[2], bottomY: endY,
+                            source: planeWrite(forPixel: foregroundPixel), frameBuffer: &frameBuffer)
+                return
+            }
             for y in firstY..<endY {
                 drawRun(leftX: record[0], y: y, width: record[2] - record[0], pixel: foregroundPixel, frameBuffer: &frameBuffer)
             }
@@ -546,6 +597,13 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
             guard width > 0, width <= ExpressGraphicsFrameBuffer.width else { return }
             if stippleDrawsClearBits {
                 drawRun(leftX: leftX, y: y, width: width, pixel: colorForClearBits, frameBuffer: &frameBuffer)
+            }
+            if frameBuffer.renderer != nil {
+                self.record(.bitmap, leftX: leftX, topY: y, rightX: leftX + width, bottomY: y + 1,
+                            source: planeWrite(forPixel: colorForSetBits), data: [pattern],
+                            parameters: [word(leftX), word(ExpressGraphicsFrameBuffer.height - 1 - y), 1, 1, 1],
+                            frameBuffer: &frameBuffer)
+                return
             }
             var drawn = 0
             while drawn < width {
@@ -582,6 +640,13 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         let coordinateBound = 1 << 14
         guard abs(fromX) < coordinateBound, abs(fromY) < coordinateBound, abs(toX) < coordinateBound,
               abs(toY) < coordinateBound else { return }
+        if frameBuffer.renderer != nil {
+            record(.windowSystemLine, leftX: max(min(fromX, toX), lineClipLeftX), topY: max(min(fromY, toY), lineClipTopY),
+                   rightX: min(max(fromX, toX), lineClipRightX) + 1, bottomY: min(max(fromY, toY), lineClipBottomY) + 1,
+                   source: planeWrite(forPixel: foregroundPixel),
+                   parameters: [word(fromX), word(fromY), word(toX), word(toY), drawsLastPoint ? 1 : 0], frameBuffer: &frameBuffer)
+            return
+        }
         let distanceX = abs(toX - fromX), distanceY = abs(toY - fromY)
         let stepX = toX >= fromX ? 1 : -1, stepY = toY >= fromY ? 1 : -1
         var x = fromX, y = fromY
@@ -671,6 +736,15 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         let pixelsPerWord = imageHeader[5] == 2 ? 4 : imageHeader[5] == 1 ? 2 : 1
         let bitsPerPixel = UInt32(32 / pixelsPerWord)
         let skippedPixels = Int(imageHeader[6])
+        if frameBuffer.renderer != nil {
+            record(.imageRow, leftX: leftX, topY: topY + imageRowsDrawn, rightX: leftX + width, bottomY: topY + imageRowsDrawn + 1,
+                   source: planeWrite(forPixel: 0, isImagePixel: true), data: imageRowWords,
+                   parameters: [self.word(leftX), 0, self.word(pixelsPerWord), self.word(skippedPixels), self.word(wordsPerRow), imageConversion],
+                   frameBuffer: &frameBuffer)
+            imageRowWords.removeAll(keepingCapacity: true)
+            imageRowsDrawn += 1
+            return
+        }
         func imagePixel(_ column: Int) -> UInt32 {
             let slot = skippedPixels + column
             guard slot / pixelsPerWord < wordsPerRow else { return 0 }

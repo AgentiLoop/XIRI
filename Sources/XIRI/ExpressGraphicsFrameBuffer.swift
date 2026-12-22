@@ -12,13 +12,30 @@ struct ExpressGraphicsFrameBuffer {
     static let height = 1024
     static let pixelPlaneMask: UInt32 = 0x00ff_ffff
 
+    /// Draws and keeps the pixels when present; else they are kept here and
+    /// drawn in software.
+    let renderer: ExpressGraphicsMetalRenderer?
+    private var softwarePixelWords: [UInt32]
+
+    init(renderer: ExpressGraphicsMetalRenderer? = nil) {
+        self.renderer = renderer
+        softwarePixelWords = renderer == nil ? [UInt32](repeating: 0, count: Self.width * Self.height) : []
+    }
+
     /// Row 0 is the bottom scanline, as in the board's drawing coordinates.
-    private(set) var pixelWords = [UInt32](repeating: 0, count: width * height)
+    /// With the Metal renderer a read waits for all drawing so far.
+    var pixelWords: [UInt32] {
+        guard let renderer else { return softwarePixelWords }
+        return Array(UnsafeBufferPointer(start: renderer.finishedPixelWords(), count: Self.width * Self.height))
+    }
     /// Advances whenever a pixel may have changed.
     private(set) var changeCount: UInt64 = 0
 
     func pixelWord(x: Int, y: Int) -> UInt32 {
-        pixelWords[y * Self.width + x]
+        let index = y * Self.width + x
+        guard let renderer else { return softwarePixelWords[index] }
+        precondition((0..<Self.width * Self.height).contains(index))
+        return renderer.finishedPixelWords()[index]
     }
 
     /// Stores into the 24 pixel planes of every pixel of an inclusive box.
@@ -28,9 +45,15 @@ struct ExpressGraphicsFrameBuffer {
         let firstY = max(bottomY, 0), lastY = min(topY, Self.height - 1)
         guard firstX <= lastX, firstY <= lastY else { return }
         let planes = value & Self.pixelPlaneMask
+        if let renderer {
+            renderer.draw(.box, left: firstX, bottom: firstY, right: lastX + 1, top: lastY + 1, source: planes,
+                          writeMask: Self.pixelPlaneMask, rasterOperation: 3)
+            changeCount &+= 1
+            return
+        }
         for y in firstY...lastY {
             for index in (y * Self.width + firstX)...(y * Self.width + lastX) {
-                pixelWords[index] = pixelWords[index] & ~Self.pixelPlaneMask | planes
+                softwarePixelWords[index] = softwarePixelWords[index] & ~Self.pixelPlaneMask | planes
             }
         }
         changeCount &+= 1
@@ -68,17 +91,23 @@ struct ExpressGraphicsFrameBuffer {
         guard topDownY >= 0, topDownY < Self.height, writeMask != 0 else { return }
         let firstX = max(leftX, 0), endX = min(leftX + width, Self.width)
         guard firstX < endX else { return }
+        if let renderer {
+            renderer.draw(.box, left: firstX, bottom: Self.height - 1 - topDownY, right: endX, top: Self.height - topDownY,
+                          source: source, writeMask: writeMask, rasterOperation: rasterOperation)
+            changeCount &+= 1
+            return
+        }
         let row = (Self.height - 1 - topDownY) * Self.width
         if rasterOperation & 0xf == 3 {
             let storedBits = source & writeMask
             for index in (row + firstX)..<(row + endX) {
-                pixelWords[index] = pixelWords[index] & ~writeMask | storedBits
+                softwarePixelWords[index] = softwarePixelWords[index] & ~writeMask | storedBits
             }
         } else {
             for index in (row + firstX)..<(row + endX) {
-                let destination = pixelWords[index]
+                let destination = softwarePixelWords[index]
                 let result = Self.rasterOperationResult(rasterOperation, source: source, destination: destination)
-                pixelWords[index] = destination & ~writeMask | result & writeMask
+                softwarePixelWords[index] = destination & ~writeMask | result & writeMask
             }
         }
         changeCount &+= 1
@@ -86,23 +115,25 @@ struct ExpressGraphicsFrameBuffer {
 
     /// One pixel, x to the right and y up from the bottom left corner. The
     /// caller has clipped it to the screen and reports the change afterwards.
+    /// Software path only.
     mutating func combinePixel(x: Int, bottomUpY: Int, source: UInt32, writeMask: UInt32, rasterOperation: UInt32) {
         let index = bottomUpY * Self.width + x
-        let destination = pixelWords[index]
+        let destination = softwarePixelWords[index]
         let result = rasterOperation & 0xf == 3 ? source
             : Self.rasterOperationResult(rasterOperation, source: source, destination: destination)
-        pixelWords[index] = destination & ~writeMask | result & writeMask
+        softwarePixelWords[index] = destination & ~writeMask | result & writeMask
     }
 
     mutating func noteChange() { changeCount &+= 1 }
 
     /// The four clipping-ID planes of a pixel, bits 31...28 of its word.
+    /// Software path only.
     func clippingIdentifier(x: Int, bottomUpY: Int) -> UInt32 {
-        pixelWords[bottomUpY * Self.width + x] >> 28
+        softwarePixelWords[bottomUpY * Self.width + x] >> 28
     }
 
     func pixelWord(x: Int, topDownY: Int) -> UInt32 {
-        pixelWords[(Self.height - 1 - topDownY) * Self.width + x]
+        pixelWord(x: x, y: Self.height - 1 - topDownY)
     }
 
     /// Copies the planes the write mask selects from a box to another place.
@@ -113,6 +144,16 @@ struct ExpressGraphicsFrameBuffer {
                                   destinationLeftX: Int, destinationBottomY: Int,
                                   writeMask: UInt32 = ExpressGraphicsFrameBuffer.pixelPlaneMask) {
         guard width > 0, height > 0, width <= Self.width, height <= Self.height else { return }
+        if let renderer {
+            // The part whose source and destination are both on the screen.
+            let left = max(0, -sourceLeftX, -destinationLeftX), bottom = max(0, -sourceBottomY, -destinationBottomY)
+            let right = min(width, Self.width - sourceLeftX, Self.width - destinationLeftX)
+            let top = min(height, Self.height - sourceBottomY, Self.height - destinationBottomY)
+            renderer.copy(sourceX: sourceLeftX + left, sourceY: sourceBottomY + bottom, width: right - left, height: top - bottom,
+                          destinationX: destinationLeftX + left, destinationY: destinationBottomY + bottom, writeMask: writeMask)
+            changeCount &+= 1
+            return
+        }
         var copiedPlanes = [UInt32?](repeating: nil, count: width * height)
         for row in 0..<height {
             let y = sourceBottomY + row
@@ -120,7 +161,7 @@ struct ExpressGraphicsFrameBuffer {
             for column in 0..<width {
                 let x = sourceLeftX + column
                 guard x >= 0, x < Self.width else { continue }
-                copiedPlanes[row * width + column] = pixelWords[y * Self.width + x] & writeMask
+                copiedPlanes[row * width + column] = softwarePixelWords[y * Self.width + x] & writeMask
             }
         }
         for row in 0..<height {
@@ -129,7 +170,7 @@ struct ExpressGraphicsFrameBuffer {
             for column in 0..<width {
                 let x = destinationLeftX + column
                 guard x >= 0, x < Self.width, let planes = copiedPlanes[row * width + column] else { continue }
-                pixelWords[y * Self.width + x] = pixelWords[y * Self.width + x] & ~writeMask | planes
+                softwarePixelWords[y * Self.width + x] = softwarePixelWords[y * Self.width + x] & ~writeMask | planes
             }
         }
         changeCount &+= 1

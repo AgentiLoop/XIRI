@@ -32,6 +32,8 @@ public final class IndigoMachine {
         public var hasEntryGraphics = true
         /// Replace LG1 with the incomplete GR2 model for PROM bring-up only.
         public var usesExperimentalXS24 = false
+        /// Draw the GR2 board's pixels on the GPU where Metal allows it.
+        public var usesMetalRenderer = true
         public var tracesUnclaimedBusAccesses = false
         public var tracesFirmwareCalls = false
         public init() {}
@@ -108,7 +110,7 @@ public final class IndigoMachine {
         keyboard = SiliconGraphicsKeyboard(serialChannel: keyboardMouseSerialController.channelA)
         keyboardMouseSerialController.channelA.transmittedByteHandler = { [keyboard] byte in keyboard.receiveControlByte(byte) }
         if configuration.usesExperimentalXS24 {
-            let graphics = ExpressGraphics()
+            let graphics = ExpressGraphics(usesMetalRenderer: configuration.usesMetalRenderer)
             expressGraphics = graphics
             physicalAddressSpace.attachDevice(graphics, physicalStart: ExpressGraphics.physicalAddress,
                                               length: ExpressGraphics.graphicsSlotLength, name: "GR2 experimental")

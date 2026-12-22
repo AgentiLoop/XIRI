@@ -130,13 +130,24 @@ struct ExpressGraphicsTextportCommandInterpreter {
         // rows are thirty-two bits; NetBSD sends format 2 for its eight-pixel
         // font with the row in the low half, so narrow rows are read there.
         let rowsFillTheWord = rowFormat == 2 && width > 16
-        for row in 0..<height {
+        let rows = (0..<height).map { row -> UInt32 in
             let rowWord = UInt32(truncatingIfNeeded: arguments[7 + row])
-            let rowBits = rowsFillTheWord ? rowWord : (rowWord & 0xffff) << 16
-            for column in 0..<width where rowBits & (0x8000_0000 >> UInt32(column)) != 0 {
-                frameBuffer.fillPixelPlanes(leftX: leftX + column, bottomY: bottomY + row,
-                                            rightX: leftX + column, topY: bottomY + row,
-                                            value: UInt32(currentColorIndex))
+            return rowsFillTheWord ? rowWord : (rowWord & 0xffff) << 16
+        }
+        if let renderer = frameBuffer.renderer {
+            renderer.draw(.bitmap, left: leftX, bottom: bottomY, right: leftX + width, top: bottomY + height,
+                          source: UInt32(currentColorIndex), writeMask: ExpressGraphicsFrameBuffer.pixelPlaneMask,
+                          rasterOperation: 3, data: rows,
+                          parameters: [UInt32(truncatingIfNeeded: leftX), UInt32(truncatingIfNeeded: bottomY), 1, 1])
+            frameBuffer.noteChange()
+        } else {
+            for row in 0..<height {
+                let rowBits = rows[row]
+                for column in 0..<width where rowBits & (0x8000_0000 >> UInt32(column)) != 0 {
+                    frameBuffer.fillPixelPlanes(leftX: leftX + column, bottomY: bottomY + row,
+                                                rightX: leftX + column, topY: bottomY + row,
+                                                value: UInt32(currentColorIndex))
+                }
             }
         }
         characterPositionX += arguments[5]

@@ -2,8 +2,9 @@
 // The IRIS GL and OpenGL commands a graphics program's library sends through
 // the GR2 command FIFO. On the board the HQ2 hands them to the GE7 geometry
 // engines, which transform, clip and light vertices and feed the RE3 raster
-// engine. None of that microcode runs here: this file does the same work in
-// plain arithmetic and writes pixels into the frame buffer.
+// engine. None of that microcode runs here: this file transforms, clips and
+// lights vertices in plain arithmetic, then records primitives for the Metal
+// renderer or, without one, writes the pixels itself. Both give the same pixels.
 // Command numbers, word counts, argument meanings, the modifier bits of a FIFO
 // word index, the window and clip list format and the readback mailbox:
 // techomancer/gr2 HQ2.h ("OpenGL tokens", "IRIS GL tokens") and
@@ -487,6 +488,22 @@ struct ExpressGraphicsGeometryCommandInterpreter {
                 Int(Int16(truncatingIfNeeded: words[1].value)), count)
         case 0x071:
             guard let row = context.characterRowHeader else { return .rejected }
+            if let renderer = frameBuffer.renderer {
+                // The words that hold pixels, as one row of a bitmap.
+                let drawn = words.prefix(max(0, row.wordCount - context.characterRowWord)).map { $0.value }
+                if !drawn.isEmpty, context.characterRow < row.height, let position = context.characterPosition {
+                    let rowLeft = context.windowOriginX + position.x - row.originX
+                    let left = rowLeft + context.characterRowWord * 32
+                    let y = context.windowOriginY + position.y - row.originY + context.characterRow
+                    record(.bitmap, left: left, bottom: y, right: min(left + drawn.count * 32, rowLeft + row.width), top: y + 1,
+                           red: context.isColorIndexVisual ? context.colorIndex : context.red,
+                           green: context.green, blue: context.blue, data: drawn,
+                           parameters: [Self.word(left), Self.word(y), UInt32(drawn.count), 1], renderer: renderer)
+                }
+                context.characterRowWord += words.count
+                frameBuffer.noteChange()
+                return .accepted
+            }
             for word in words {
                 let column = context.characterRowWord * 32
                 if context.characterRowWord < row.wordCount, context.characterRow < row.height,
@@ -800,6 +817,52 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         return readWords
     }
 
+    // MARK: Recording for the Metal renderer
+
+    /// Empty when every pixel of the drawable box is visible; else 1 and a
+    /// clipping ID, or 2, a count and that many boxes.
+    private var visibilityWords: [UInt32] {
+        if usesClippingIdentifierTest { return [1, context.windowClippingIdentifier & 0xf] }
+        guard context.visiblePieceCount > 0 else { return [] }
+        return [2, UInt32(context.visiblePieces.count)] + context.visiblePieces.flatMap {
+            [UInt32($0.left), UInt32($0.bottom), UInt32($0.right), UInt32($0.top)]
+        }
+    }
+
+    private static func word(_ value: Int) -> UInt32 { UInt32(truncatingIfNeeded: value) }
+
+    /// Bounds in screen pixels, right and top exclusive.
+    private func record(_ kind: ExpressGraphicsMetalRenderer.Kind, left: Int, bottom: Int, right: Int, top: Int,
+                        red: Float, green: Float, blue: Float, stippled: Bool = false, data: [UInt32] = [],
+                        parameters: [UInt32] = [], renderer: ExpressGraphicsMetalRenderer) {
+        let box = drawableBox, write = planeWrite(red: red, green: green, blue: blue)
+        let stipple = stippled && context.polygonStippleEnabled
+            ? [Self.word(context.windowOriginX), Self.word(context.windowOriginY)] + context.polygonStippleRows : []
+        renderer.draw(kind, left: max(left, box.left), bottom: max(bottom, box.bottom), right: min(right, box.right),
+                      top: min(top, box.top), source: write.source, writeMask: write.writeMask,
+                      rasterOperation: context.logicOperation, clip: visibilityWords, stipple: stipple, data: data,
+                      parameters: parameters)
+    }
+
+    /// The pixels a polygon can cover, for its record's bounds.
+    private static func bounds(_ vertices: [WindowVertex]) -> (left: Int, bottom: Int, right: Int, top: Int) {
+        let x = vertices.map { $0.x }, y = vertices.map { $0.y }
+        return (Int(x.min()!.rounded(.down)), Int(y.min()!.rounded(.down)), Int(x.max()!.rounded(.up)), Int(y.max()!.rounded(.up)))
+    }
+
+    /// Both end points are drawn. One colour, or the vertices' own.
+    private func recordLine(_ start: WindowVertex, _ end: WindowVertex, color: (Float, Float, Float)?,
+                            renderer: ExpressGraphicsMetalRenderer) {
+        let startX = Int(start.x.rounded(.down)), startY = Int(start.y.rounded(.down))
+        let endX = Int(end.x.rounded(.down)), endY = Int(end.y.rounded(.down))
+        let constant = color ?? (end.red, end.green, end.blue)
+        let colors = color != nil ? [] : [start.red, start.green, start.blue, end.red, end.green, end.blue].map { $0.bitPattern }
+        record(.line, left: min(startX, endX), bottom: min(startY, endY), right: max(startX, endX) + 1, top: max(startY, endY) + 1,
+               red: constant.0, green: constant.1, blue: constant.2, data: colors,
+               parameters: [Self.word(startX), Self.word(startY), Self.word(endX), Self.word(endY), color == nil ? 1 : 0,
+                            context.visualType, context.auxiliaryPlaneWriteMask], renderer: renderer)
+    }
+
     private func drawRun(y: Int, fromX: Int, toX: Int, red: Float, green: Float, blue: Float,
                          stippled: Bool = false, frameBuffer: inout ExpressGraphicsFrameBuffer) {
         let box = drawableBox
@@ -807,6 +870,16 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let firstX = max(fromX, box.left), endX = min(toX, box.right)
         guard firstX < endX else { return }
         let write = planeWrite(red: red, green: green, blue: blue)
+        if let renderer = frameBuffer.renderer {
+            if endX == firstX + 1 {
+                renderer.drawPixel(x: firstX, y: y, source: write.source, writeMask: write.writeMask,
+                                   rasterOperation: context.logicOperation, clip: visibilityWords)
+            } else {
+                record(.box, left: firstX, bottom: y, right: endX, top: y + 1, red: red, green: green, blue: blue,
+                       stippled: stippled, renderer: renderer)
+            }
+            return
+        }
         for x in firstX..<endX where hasSimpleVisibility || isVisibleInsideDrawableBox(x: x, y: y, frameBuffer: frameBuffer) {
             if stippled && !polygonStippleAllows(x: x, y: y) { continue }
             frameBuffer.combinePixel(x: x, bottomUpY: y, source: write.source, writeMask: write.writeMask,
@@ -832,6 +905,13 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let box = drawableBox
         guard box.left < box.right, box.bottom < box.top else { return }
         let carriedRed = context.isColorIndexVisual ? index : red
+        if let renderer = frameBuffer.renderer {
+            record(.box, left: box.left, bottom: box.bottom, right: box.right, top: box.top, red: carriedRed,
+                   green: green, blue: blue, renderer: renderer)
+            frameBuffer.noteChange()
+            drawnPrimitiveCount += 1
+            return
+        }
         for y in box.bottom..<box.top {
             drawRun(y: y, fromX: box.left, toX: box.right, red: carriedRed, green: green, blue: blue, frameBuffer: &frameBuffer)
         }
@@ -1061,6 +1141,12 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let endX = Int(end.x.rounded(.down)), endY = Int(end.y.rounded(.down))
         let stepCount = max(abs(endX - startX), abs(endY - startY))
         guard stepCount <= 4 * ExpressGraphicsFrameBuffer.width else { return }
+        if let renderer = frameBuffer.renderer {
+            recordLine(start, end, color: context.shadesSmoothly ? nil : (to.red, to.green, to.blue), renderer: renderer)
+            frameBuffer.noteChange()
+            drawnPrimitiveCount += 1
+            return
+        }
         for step in 0...stepCount {
             let t = stepCount == 0 ? 0 : Float(step) / Float(stepCount)
             let x = startX + Int((Float(endX - startX) * t).rounded()), y = startY + Int((Float(endY - startY) * t).rounded())
@@ -1129,6 +1215,10 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let endX = Int(end.x.rounded(.down)), endY = Int(end.y.rounded(.down))
         let stepCount = max(abs(endX - startX), abs(endY - startY))
         guard stepCount <= 4 * ExpressGraphicsFrameBuffer.width else { return }
+        if let renderer = frameBuffer.renderer {
+            recordLine(start, end, color: (end.red, end.green, end.blue), renderer: renderer)
+            return
+        }
         for step in 0...stepCount {
             let t = stepCount == 0 ? 0 : Float(step) / Float(stepCount)
             drawPixel(x: startX + Int((Float(endX - startX) * t).rounded()), y: startY + Int((Float(endY - startY) * t).rounded()),
@@ -1146,6 +1236,14 @@ struct ExpressGraphicsGeometryCommandInterpreter {
 
     private func fillFlat(_ vertices: [WindowVertex], red: Float, green: Float, blue: Float,
                           frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        if let renderer = frameBuffer.renderer {
+            let bounds = Self.bounds(vertices)
+            record(.flatPolygon, left: bounds.left, bottom: bounds.bottom, right: bounds.right, top: bounds.top,
+                   red: red, green: green, blue: blue, stippled: true,
+                   data: vertices.flatMap { [$0.x.bitPattern, $0.y.bitPattern] }, parameters: [UInt32(vertices.count)],
+                   renderer: renderer)
+            return
+        }
         guard let rows = Self.coveredRows(vertices) else { return }
         for row in rows {
             let centerY = Float(row) + 0.5
@@ -1163,6 +1261,14 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     }
 
     private func fillShaded(_ triangle: [WindowVertex], frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        if let renderer = frameBuffer.renderer {
+            let bounds = Self.bounds(triangle)
+            record(.shadedTriangle, left: bounds.left, bottom: bounds.bottom, right: bounds.right, top: bounds.top,
+                   red: 0, green: 0, blue: 0, stippled: true,
+                   data: triangle.flatMap { [$0.x, $0.y, $0.red, $0.green, $0.blue].map { $0.bitPattern } },
+                   parameters: [context.visualType, context.auxiliaryPlaneWriteMask], renderer: renderer)
+            return
+        }
         guard let rows = Self.coveredRows(triangle) else { return }
         let box = drawableBox
         for row in rows where row >= box.bottom && row < box.top {
@@ -1214,6 +1320,13 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         drawRun(y: bottom, fromX: left, toX: right + 1, red: red, green: green, blue: blue, frameBuffer: &frameBuffer)
         if top > bottom { drawRun(y: top, fromX: left, toX: right + 1, red: red, green: green, blue: blue, frameBuffer: &frameBuffer) }
         guard top - bottom >= 2 else { return }
+        if let renderer = frameBuffer.renderer {
+            for x in right > left ? [left, right] : [left] {
+                record(.box, left: x, bottom: bottom + 1, right: x + 1, top: top, red: red, green: green, blue: blue,
+                       renderer: renderer)
+            }
+            return
+        }
         for y in (bottom + 1)..<top {
             drawPixel(x: left, y: y, red: red, green: green, blue: blue, frameBuffer: &frameBuffer)
             if right > left { drawPixel(x: right, y: y, red: red, green: green, blue: blue, frameBuffer: &frameBuffer) }
@@ -1244,6 +1357,15 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let left = context.windowOriginX + position.x - highHalf(words[1])
         let top = context.windowOriginY + position.y - lowHalf(words[1]) + height - 1
         let red = context.isColorIndexVisual ? context.colorIndex : context.red
+        if let renderer = frameBuffer.renderer {
+            let drawnRows = Array(rows.prefix(height))
+            record(.bitmap, left: left, bottom: top + 1 - drawnRows.count, right: left + width, top: top + 1, red: red,
+                   green: context.green, blue: context.blue, data: drawnRows,
+                   parameters: [Self.word(left), Self.word(top), 1, Self.word(-1)], renderer: renderer)
+            frameBuffer.noteChange()
+            drawnPrimitiveCount += 1
+            return
+        }
         for (rowIndex, rowBits) in rows.prefix(height).enumerated() {
             for column in 0..<width where rowBits & (0x8000_0000 >> UInt32(column)) != 0 {
                 drawPixel(x: left + column, y: top - rowIndex, red: red, green: context.green, blue: context.blue,

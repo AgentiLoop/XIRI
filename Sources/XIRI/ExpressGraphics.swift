@@ -1,8 +1,8 @@
 // ExpressGraphics.swift
 // GR2/XS24 host interface. The boot PROM's and the IRIX kernel's text
 // consoles and the X server's two-dimensional commands are carried out on a
-// frame buffer; the downloaded microcode is stored, never executed, and the
-// geometry pipeline (IRIS GL, OpenGL) is not modelled.
+// frame buffer, as are the IRIS GL and OpenGL commands modelled so far; the
+// downloaded microcode is stored, never executed.
 // Register addresses and probe value: NetBSD grtworeg.h revision 1.2
 // (2005-12-11), memory map and HQ2_MYSTERY. Only hardware facts are used.
 // Shared RAM uses the machine's big-endian byte order. Subword accesses
@@ -65,7 +65,12 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         return Int((offset - 0x60000) / 4)
     }
 
-    public init() {}
+    /// Without Metal, or when asked not to use it, pixels are drawn in software.
+    public init(usesMetalRenderer: Bool = true) {
+        frameBuffer = ExpressGraphicsFrameBuffer(renderer: usesMetalRenderer ? ExpressGraphicsMetalRenderer() : nil)
+    }
+
+    public var drawsWithMetal: Bool { frameBuffer.renderer != nil }
 
     private func sharedMemoryRange(offset: UInt32, byteCount: Int) -> Range<Int>? {
         guard byteCount == 1 || byteCount == 2 || byteCount == 4 || byteCount == 8,
@@ -227,7 +232,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
 
     /// Command FIFO at 0x40000: the word address written names the command.
     /// Only the boot PROM's text console commands are carried out.
-    private(set) var frameBuffer = ExpressGraphicsFrameBuffer()
+    private(set) var frameBuffer: ExpressGraphicsFrameBuffer
     private(set) var textportCommandInterpreter = ExpressGraphicsTextportCommandInterpreter()
 
     /// Requests of the IRIX kernel driver to the system's own microcode.
@@ -426,7 +431,15 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             summary += "\n  kernel request \(request.rawValue) (\(request)) completed \(count) times"
         }
         var pixelCountsByColorIndex = [UInt32: Int]()
-        for pixelWord in frameBuffer.pixelWords { pixelCountsByColorIndex[pixelWord & 0x00ff_ffff, default: 0] += 1 }
+        // The display thread may be handing work to the renderer.
+        displayStateLock.lock()
+        let pixelWords = frameBuffer.pixelWords
+        displayStateLock.unlock()
+        if let renderer = frameBuffer.renderer {
+            summary += "\n  Metal renderer primitives \(renderer.recordedPrimitiveCount) batches \(renderer.submittedBatchCount)"
+                + " failed \(renderer.failedBatchCount)"
+        }
+        for pixelWord in pixelWords { pixelCountsByColorIndex[pixelWord & 0x00ff_ffff, default: 0] += 1 }
         for (pixelPlanes, count) in pixelCountsByColorIndex.sorted(by: { $0.value > $1.value }).prefix(8) {
             summary += String(format: "\n  frame buffer pixel planes %06x: %d pixels", pixelPlanes, count)
         }

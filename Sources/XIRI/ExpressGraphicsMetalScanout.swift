@@ -1,6 +1,7 @@
 // ExpressGraphicsMetalScanout.swift — GPU composition of the XS24 display.
-// Guest drawing/readback remains synchronous in CPU-owned pixel planes. Copy
-// a coherent frame under the board lock, then release it before GPU execution.
+// Under the board lock the frame is submitted behind all guest drawing on the
+// renderer's queue, so it is coherent without a copy; the lock is released
+// before the GPU has finished. Software-drawn pixels are copied instead.
 import Foundation
 import Metal
 
@@ -15,8 +16,7 @@ public final class ExpressGraphicsMetalScanout {
     private static let tableBase = 41984
 
     public init?() {
-        guard let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory,
-              let queue = device.makeCommandQueue(),
+        guard let context = ExpressGraphicsMetalContext.shared, case let device = context.device,
               let library = try? device.makeLibrary(source: Self.shader, options: nil),
               let function = library.makeFunction(name: "xs24Scanout"),
               let pipeline = try? device.makeComputePipelineState(function: function),
@@ -24,7 +24,7 @@ public final class ExpressGraphicsMetalScanout {
               let output = device.makeBuffer(length: Self.pixelCount * 4, options: .storageModeShared),
               let state = device.makeBuffer(length: (Self.tableBase + 0x8000) * 4, options: .storageModeShared)
         else { return nil }
-        self.queue = queue
+        self.queue = context.queue
         self.pipeline = pipeline
         self.input = input
         self.output = output
@@ -35,10 +35,13 @@ public final class ExpressGraphicsMetalScanout {
     public func render(_ graphics: ExpressGraphics) -> [UInt32]? {
         lock.lock(); defer { lock.unlock() }
         return autoreleasepool {
-            capture(graphics)
+            graphics.displayStateLock.lock()
+            var boardIsLocked = true
+            defer { if boardIsLocked { graphics.displayStateLock.unlock() } }
+            let pixels = capture(graphics)
             guard let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else { return nil }
             encoder.setComputePipelineState(pipeline)
-            encoder.setBuffer(input, offset: 0, index: 0)
+            encoder.setBuffer(pixels, offset: 0, index: 0)
             encoder.setBuffer(state, offset: 0, index: 1)
             encoder.setBuffer(output, offset: 0, index: 2)
             let groupWidth = min(256, pipeline.maxTotalThreadsPerThreadgroup)
@@ -46,16 +49,25 @@ public final class ExpressGraphicsMetalScanout {
                                     threadsPerThreadgroup: MTLSize(width: groupWidth, height: 1, depth: 1))
             encoder.endEncoding()
             command.commit()
+            graphics.displayStateLock.unlock()
+            boardIsLocked = false
             command.waitUntilCompleted()
             guard command.status == .completed else { return nil }
             return Array(UnsafeBufferPointer(start: output.contents().assumingMemoryBound(to: UInt32.self), count: Self.pixelCount))
         }
     }
 
-    private func capture(_ graphics: ExpressGraphics) {
-        graphics.displayStateLock.lock(); defer { graphics.displayStateLock.unlock() }
-        graphics.frameBuffer.pixelWords.withUnsafeBytes { bytes in
-            input.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+    /// Called with the board locked. Returns the buffer to read pixels from.
+    private func capture(_ graphics: ExpressGraphics) -> MTLBuffer {
+        let pixels: MTLBuffer
+        if let renderer = graphics.frameBuffer.renderer {
+            renderer.submit()
+            pixels = renderer.pixelBuffer
+        } else {
+            graphics.frameBuffer.pixelWords.withUnsafeBytes { bytes in
+                input.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+            }
+            pixels = input
         }
         let words = state.contents().assumingMemoryBound(to: UInt32.self)
         let controller = graphics.videoTimingController
@@ -81,6 +93,7 @@ public final class ExpressGraphicsMetalScanout {
             }
         }
         for address in 0..<0x8000 { words[Self.tableBase + address] = UInt32(controller.tableMemory[address]) }
+        return pixels
     }
 
     private static let shader = """

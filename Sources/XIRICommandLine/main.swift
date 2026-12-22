@@ -37,7 +37,9 @@ usage: xiri [options]
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
-                         IRIS GL and OpenGL programs do not. IRIX must be installed with the board fitted
+                         IRIS GL and OpenGL programs draw in part (no textures, blending or depth).
+                         IRIX must be installed with the board fitted
+  --software-render      with --xs24, draw on the CPU instead of with Metal
   --xs24-probe           trace of GR2 accesses without a window, stopping at the first unsupported one;
                          prints the first 4096 from the PROM and the first 4096 from later software;
                          defaults to 100M instructions
@@ -140,6 +142,7 @@ while !commandLineArguments.isEmpty {
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
     case "--xs24": configuration.usesExperimentalXS24 = true
+    case "--software-render": configuration.usesMetalRenderer = false
     case "--xs24-probe": configuration.usesExperimentalXS24 = true; runsXS24Probe = true
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
@@ -154,7 +157,6 @@ if configuration.usesExperimentalXS24 && !runsXS24Probe {
         FileHandle.standardError.write("xiri: --xs24 requires --prom and cannot use --kernel or --no-graphics\n".data(using: .utf8)!)
         exit(2)
     }
-    FileHandle.standardError.write("xiri: experimental XS24 board: text consoles and the X server draw; GL programs do not\n".data(using: .utf8)!)
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
@@ -176,6 +178,7 @@ do {
     exit(1)
 }
 if let graphics = machine.expressGraphics, !runsXS24Probe {
+    FileHandle.standardError.write("xiri: experimental XS24 board, drawing with \(graphics.drawsWithMetal ? "Metal" : "the CPU")\n".data(using: .utf8)!)
     // Without the probe the run goes on; say what the board could not answer.
     var reportedAccessCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
