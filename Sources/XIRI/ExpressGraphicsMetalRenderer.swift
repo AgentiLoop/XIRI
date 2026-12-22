@@ -86,6 +86,9 @@ final class ExpressGraphicsMetalRenderer {
     private let context: ExpressGraphicsMetalContext
     /// Row 0 is the bottom scanline.
     let pixelBuffer: MTLBuffer
+    /// A byte a pixel, set when its colour planes are drawn; the presenting
+    /// scanout clears it.
+    let paintedBuffer: MTLBuffer
     private let scratchBuffer: MTLBuffer
     private var batches = [Batch]()
     private var batchIndex = 0
@@ -106,10 +109,12 @@ final class ExpressGraphicsMetalRenderer {
         let byteCount = Self.width * Self.height * 4
         guard let context = ExpressGraphicsMetalContext.shared,
               let pixels = context.device.makeBuffer(length: byteCount, options: .storageModeShared),
+              let painted = context.device.makeBuffer(length: byteCount / 4, options: .storageModeShared),
               let scratch = context.device.makeBuffer(length: byteCount, options: .storageModePrivate),
               let batch = Batch(device: context.device) else { return nil }
         memset(pixels.contents(), 0, byteCount)
-        (self.context, pixelBuffer, scratchBuffer) = (context, pixels, scratch)
+        memset(painted.contents(), 0, byteCount / 4)
+        (self.context, pixelBuffer, paintedBuffer, scratchBuffer) = (context, pixels, painted, scratch)
         batches = [batch]
     }
 
@@ -197,6 +202,7 @@ final class ExpressGraphicsMetalRenderer {
         encoder.setBuffer(pixelBuffer, offset: 0, index: 0)
         encoder.setBuffer(scratchBuffer, offset: 0, index: 1)
         encoder.setBytes(&arguments, length: arguments.count * 4, index: 2)
+        encoder.setBuffer(paintedBuffer, offset: 0, index: 3)
         for pipeline in [context.copyOutPipeline, context.copyInPipeline] {
             encoder.setComputePipelineState(pipeline)
             encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
@@ -276,6 +282,7 @@ final class ExpressGraphicsMetalRenderer {
         encoder.setBuffer(batch.data, offset: 0, index: 2)
         encoder.setBuffer(batch.entries, offset: 0, index: 3)
         encoder.setBuffer(batch.tiles, offset: firstTile * 12, index: 4)
+        encoder.setBuffer(paintedBuffer, offset: 0, index: 5)
         let groupWidth = min(256, context.drawPipeline.maxTotalThreadsPerThreadgroup)
         encoder.dispatchThreads(MTLSize(width: (tileTableCount - firstTile) * Self.tileSize * Self.tileSize, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: groupWidth, height: 1, depth: 1))
@@ -488,7 +495,7 @@ final class ExpressGraphicsMetalRenderer {
 
     kernel void gr2Draw(device uint *pixels [[buffer(0)]], device const Record *records [[buffer(1)]],
                         device const uint *data [[buffer(2)]], device const uint *entries [[buffer(3)]],
-                        device const uint *tiles [[buffer(4)]], uint thread_index [[thread_position_in_grid]]) {
+                        device const uint *tiles [[buffer(4)]], device uchar *painted [[buffer(5)]], uint thread_index [[thread_position_in_grid]]) {
         device const uint *tile = tiles + (thread_index / 1024) * 3;
         int x = int(tile[0] % 40 * 32 + thread_index % 32), y = int(tile[0] / 40 * 32 + (thread_index % 1024) / 32);
         uint index = uint(y) * 1280 + uint(x), pixel = pixels[index];
@@ -504,6 +511,7 @@ final class ExpressGraphicsMetalRenderer {
                 if ((stipple[2 + row] & (0x80000000u >> column)) == 0) continue;
             }
             pixel = (pixel & ~r.writeMask) | (combine(r.operation, source, pixel) & r.writeMask);
+            if ((r.writeMask & 0xffffff) != 0) painted[index] = 1;
         }
         pixels[index] = pixel;
     }
@@ -515,9 +523,11 @@ final class ExpressGraphicsMetalRenderer {
     }
 
     kernel void gr2CopyIn(device uint *pixels [[buffer(0)]], device const uint *scratch [[buffer(1)]],
-                          constant uint *a [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
+                          constant uint *a [[buffer(2)]], device uchar *painted [[buffer(3)]],
+                          uint2 at [[thread_position_in_grid]]) {
         uint index = (a[3] + at.y) * 1280 + a[2] + at.x;
         pixels[index] = (pixels[index] & ~a[6]) | (scratch[at.y * a[4] + at.x] & a[6]);
+        if ((a[6] & 0xffffff) != 0) painted[index] = 1;
     }
     """
 }

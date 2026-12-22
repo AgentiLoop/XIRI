@@ -83,3 +83,20 @@ continuous capture, and general OpenGL conformance are outside this result.
 Recovery evidence also includes launch5.json (arguments/hash/PID), transfer5.txt,
 run5.log, /tmp/xiri-cycle5-tree-ready.txt, and /tmp/xiri-cycle5-final.png.
 No parity folders were supplied; a scan of .agent JSON keys found none.
+
+## December 22, 2026 — windows opening and closing over Showcase
+
+Cause, seen in raw frames: the X server switches the display ID of uncovered
+pixels before anyone paints them, so eight-bit indices are shown as 24-bit
+colour (index 0x37 as RGB 55,0,0). Showcase then clears and redraws its whole
+page. `ExpressGraphicsExposureHold` keeps the last shown colour of such pixels
+until the repaint settles; the guest's pixels, readbacks and `shot` files are
+not affected. It needs the Metal scanout; without Metal frames are not held.
+
+Test: disposable clone, windowed, two busy guest processes, tour page
+mainmenu.sc31, xterm closed over it three times, `screencapture` about every
+0.1 s. Samples with more than 200 pixels of neither the old nor the final
+picture, before / after the change: closes 7 / 3, opening 28 / 34. The 3 are one
+close showing the emptied xterm in plain grey; those while opening are the plain
+grey page, apart from two samples with 1,529 to 7,129 pixels. Coloured
+unfinished frames (over 1,000 non-grey pixels): 4 / 0. Sampling can miss frames.

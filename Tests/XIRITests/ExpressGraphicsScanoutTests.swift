@@ -292,21 +292,28 @@ final class ExpressGraphicsScanoutTests: XCTestCase {
                 stopLock.lock(); let finished = stopped; stopLock.unlock()
                 if finished { break }
                 let colors = Set(graphics.renderTrueColorPixels())
+                stopLock.lock()
                 renderedFrames += 1
                 if colors != [0xffff_0000] && colors != [0xff00_00ff] { mixedFrames += 1 }
+                stopLock.unlock()
             }
         }
         let readerFinished = expectation(description: "reader finished")
         let waiter = Thread { while !reader.isFinished { usleep(1000) }; readerFinished.fulfill() }
         reader.start(); waiter.start()
-        for round in 0..<24 {
+        // Fills are fast; go on until frames were rendered meanwhile.
+        let deadline = Date().addingTimeInterval(30)
+        var round = 0, framesWhileDrawing = 0
+        while round < 24 || round % 2 != 0 || (framesWhileDrawing < 3 && Date() < deadline) {
             try sendCommand(bus, 402, [Int32(round % 2 + 1)])
             try sendCommand(bus, 405, [0, 0, 1279, 1023])
+            round += 1
+            stopLock.lock(); framesWhileDrawing = renderedFrames; stopLock.unlock()
         }
         stopLock.lock(); stopped = true; stopLock.unlock()
         wait(for: [readerFinished], timeout: 30)
         XCTAssertEqual(mixedFrames, 0)
-        XCTAssertGreaterThan(renderedFrames, 0)
+        XCTAssertGreaterThanOrEqual(framesWhileDrawing, 3)
         XCTAssertEqual(Set(graphics.renderTrueColorPixels()), [0xff00_00ff])
     }
 

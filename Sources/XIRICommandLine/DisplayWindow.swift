@@ -15,8 +15,10 @@ private final class MetalScreenImageSource: IndigoScreenImageSource {
     var screenPixelHeight: Int { graphics.screenPixelHeight }
     var frameBufferGeneration: UInt64 { graphics.frameBufferGeneration }
     func renderTrueColorPixels() -> [UInt32] {
-        renderer.render(graphics) ?? graphics.renderTrueColorPixels()
+        renderer.renderForPresentation(graphics) ?? graphics.renderTrueColorPixels()
     }
+    /// The next frame can differ without new guest drawing.
+    var isHoldingExposure: Bool { renderer.isHoldingExposure }
 }
 struct WindowCopyPresentationGate {
     private var observedGeneration: UInt64?
@@ -176,7 +178,8 @@ final class IndigoScreenView: NSView {
                 return
             }
         }
-        guard generation != lastDrawnGeneration else { return }
+        let isHoldingExposure = (displaySource as? MetalScreenImageSource)?.isHoldingExposure ?? false
+        guard generation != lastDrawnGeneration || isHoldingExposure else { return }
         guard let image = ScreenshotWriter.makeImage(displaySource) else { return }
         if let graphics = machine.expressGraphics {
             guard presentationGate.shouldPresent(generation: graphics.frameBufferGeneration,
