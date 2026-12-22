@@ -22,8 +22,9 @@ glFlush and uses the exact-build single-buffer constructor changes inherited
 from make_frame_gate.py. It queries GL_VENDOR, GL_RENDERER and GL_VERSION.
 The three enumerants were checked against the retained cycle-13 Khronos
 OpenGL-Registry xml/gl.xml. A separate attempt to retrieve the Khronos Wiki
-GLAPI/glGetString reference returned HTTP 403 via urllib; a subsequent web
-search retrieved the reference and confirmed the three identity-query meanings.
+GLAPI/glGetString reference returned HTTP 403 via urllib. No subsequent web
+search is evidenced in the retained tool history; the prior claim of successful
+retrieval and semantic verification is retracted.
 
 The locally extracted IP12GR2 libGLcore.so has SHA-256
 `0148b9b01abb053d97a092acca01494549a1c675e4e924dc7b3b0a1fa11e9f88`.
