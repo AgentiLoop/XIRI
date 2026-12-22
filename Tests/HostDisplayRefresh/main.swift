@@ -43,7 +43,17 @@ for frame in 1...29 {
     check(!gate.shouldPresent(generation: UInt64(6 + frame), copyCount: 9 + frame,
                              now: 1 + Double(frame) / 30), "continuous copy held within bound \(frame)")
 }
-check(gate.shouldPresent(generation: 36, copyCount: 39, now: 2.01), "continuous copies cannot starve presentation")
+check(!gate.shouldPresent(generation: 36, copyCount: 39, now: 2.01) && gate.shouldBlank,
+      "continuous copies blank instead of exposing unfinished pixels")
+for frame in 1...90 {
+    check(!gate.shouldPresent(generation: UInt64(36 + frame), copyCount: 39,
+                             now: 2.01 + Double(frame) / 30) && gate.shouldBlank,
+          "long expose repaint stays blank \(frame)")
+}
+check(gate.shouldPresent(generation: 126, copyCount: 39, now: 5.12) && !gate.shouldBlank,
+      "settled repaint restores presentation after more than four seconds")
+check(gate.shouldPresent(generation: 127, copyCount: 39, now: 5.13),
+      "ordinary animation resumes immediately after blanking")
 
 var configuration = IndigoMachine.Configuration()
 configuration.usesExperimentalXS24 = true
@@ -69,6 +79,19 @@ check(view.lastDrawnGeneration == initialGeneration, "native view retains previo
 Thread.sleep(forTimeInterval: 0.61)
 view.refreshIfChanged()
 check(view.lastDrawnGeneration == graphics.frameBufferGeneration, "native view publishes settled copy")
+command(340, [2, 16, 20, 20, 2, 2, 10, 10])
+view.refreshIfChanged()
+for _ in 0..<14 {
+    Thread.sleep(forTimeInterval: 0.08)
+    command(304, [0, 0, 0, 1, 1])
+    view.refreshIfChanged()
+}
+check(view.layer?.contents == nil && view.lastDrawnGeneration == .max,
+      "native view blanks a still-active repaint after the retention bound")
+Thread.sleep(forTimeInterval: 0.15)
+view.refreshIfChanged()
+check(view.layer?.contents != nil && view.lastDrawnGeneration == graphics.frameBufferGeneration,
+      "native view restores the settled image after blanking")
 
 // Optional replay of the captured four-move Showcase sequence. File timestamps
 // are sample times, not a claim of uninterrupted live-window verification.
