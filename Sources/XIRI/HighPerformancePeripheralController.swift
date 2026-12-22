@@ -3,10 +3,9 @@
 // Only the registers system software probes are answered here; everything
 // else in the window raises a bus error so drivers see the device as absent,
 // as they would with an unpopulated board (NetBSD sgimips hpcreg.h).
-//   0x0000-0x0087  Ethernet DMA channel registers (kept as storage; the
-//                  Seeq 8003 behind them is not fitted)
+//   0x0000-0x005f  Ethernet DMA channel  (SeeqEthernetController)
 //   0x0088-0x009f  SCSI DMA channel      (WesternDigitalSCSIController)
-//   0x0100-0x011f  Seeq 8003 Ethernet controller registers (SeeqEthernetController)
+//   0x0100-0x011f  Seeq 80C03 Ethernet controller registers (SeeqEthernetController)
 //   0x0120-0x0127  WD33C93A SCSI controller: address/aux status, data
 //   0x0180-0x01b7  Hollywood audio DSP registers  (IndigoAudioSystem)
 //   0x60000-0x7ffff Hollywood DSP SRAM, 24-bit words in 32-bit slots
@@ -46,7 +45,9 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         case 0x0124..<0x0128:
             let value = scsiController.readChipRegister(isDataRegister: true)
             return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
-        case 0x0000..<0x00c0:
+        case 0x0000..<0x0060:
+            return UInt64(ethernetController.readChannelRegister(offset: offset))
+        case 0x0060..<0x00c0:
             return UInt64(dmaChannelRegisters[Int(offset >> 2)])
         case 0x0180..<0x01b8:
             return UInt64(audioSystem.readHostRegister(offset: offset))
@@ -87,7 +88,10 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         case 0x0124..<0x0128:
             scsiController.writeChipRegister(isDataRegister: true, value: UInt8(truncatingIfNeeded: byteCount == 1 ? value : value >> 8))
             return true
-        case 0x0000..<0x00c0:
+        case 0x0000..<0x0060:
+            ethernetController.writeChannelRegister(offset: offset, value: UInt32(truncatingIfNeeded: value))
+            return true
+        case 0x0060..<0x00c0:
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)
             return true
         case 0x0180..<0x01b8:

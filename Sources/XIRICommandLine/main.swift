@@ -37,6 +37,9 @@ usage: xiri [options]
   --full-speed           with --window, run as fast as the host allows
   --no-sound             with --window, do not play the guest's sound on the Mac
   --record-audio <file.wav>  save everything the audio system plays, 48 kHz stereo
+  --no-network           leave the Ethernet cable unplugged. Otherwise the guest reaches the Internet through
+                         this Mac: gateway 10.0.2.2 (the Mac itself), name server 10.0.2.3, guest 10.0.2.15
+  --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
@@ -69,6 +72,8 @@ var graphicsCommandLog: FileHandle?
 var runsXS24Probe = false
 var audioRecorder: AudioFileRecorder?
 var playsSound = true
+var hasNetwork = true
+var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
@@ -150,6 +155,13 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
         configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
     case "--window": showsWindow = true
+    case "--no-network": hasNetwork = false
+    case "--forward":
+        let ports = nextValue().split(separator: ":").map { UInt16($0) }
+        guard ports.count == 2, let hostPort = ports[0], let guestPort = ports[1] else {
+            FileHandle.standardError.write("xiri: --forward expects <port>:<guest port>\n".data(using: .utf8)!); exit(2)
+        }
+        networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
     case "--no-sound": playsSound = false
     case "--record-audio": startRecordingAudio(nextValue())
     case "--full-speed": runsAtFullSpeed = true
@@ -189,6 +201,13 @@ do {
 } catch {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
+}
+if hasNetwork {
+    guard let network = UserModeNetwork(forwards: networkForwards) else {
+        FileHandle.standardError.write("xiri: could not set up the network: \(String(cString: strerror(errno)))\n".data(using: .utf8)!)
+        exit(1)
+    }
+    machine.ethernetController.link = network
 }
 if showsWindow && playsSound {
     soundOutput = SoundOutput()
@@ -493,6 +512,7 @@ func runEmulationAndReport() {
         for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {
             report += String(format: "  REX command %08x executed %d times\n", command, count)
         }
+        report += machine.ethernetController.diagnosticSummary
         report += machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "")
         if let graphics = machine.expressGraphics { report += graphics.diagnosticSummary }
         FileHandle.standardError.write(report.data(using: .utf8)!)

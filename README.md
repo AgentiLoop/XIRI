@@ -2,7 +2,7 @@
 
 **An SGI IRIS Indigo emulator for macOS, written in Swift.**
 
-XIRI recreates the IP20 workstation with a MIPS R4000 processor, its DSP56001 audio system, file-backed SCSI storage, keyboard and mouse input, and a native Mac display window. Explore the Indigo's graphics environment with LG1 Entry graphics or the experimental 24-bit XS24/GR2 implementation.
+XIRI recreates the IP20 workstation with a MIPS R4000 processor, its DSP56001 audio system, Ethernet, file-backed SCSI storage, keyboard and mouse input, and a native Mac display window. Explore the Indigo's graphics environment with LG1 Entry graphics or the experimental 24-bit XS24/GR2 implementation.
 
 [Website](https://xiri.xcf.ai) · [Source](https://github.com/AgentiLoop/XIRI) · [Issues](https://github.com/AgentiLoop/XIRI/issues) · [MIT license](LICENSE)
 
@@ -81,6 +81,29 @@ The Indigo's audio processor, a Motorola DSP56001, runs the guest's own DSP prog
 
 Not modelled: microphone and line input (silent), digital input and output. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
 
+## Network
+
+The Indigo's Ethernet is connected through the Mac with ordinary sockets: no administrator rights, no setup on the Mac. TCP, UDP, DNS and ping go out; `--no-network` unplugs the cable.
+
+| Address | What it is |
+|---|---|
+| 10.0.2.2 | The Mac itself, and the router. Services listening on the Mac's loopback address are reachable here |
+| 10.0.2.3 | Name server (passes requests to the Mac's) |
+| 10.0.2.15 | The address to give the guest |
+
+IRIX 5.3 has no DHCP. A freshly installed system needs these two commands as root, then a restart:
+
+```sh
+sed s/192.0.2.1/10.0.2.15/ /etc/hosts > /tmp/h; cp /tmp/h /etc/hosts
+echo nameserver 10.0.2.3 > /etc/resolv.conf
+```
+
+The default route needs no configuration: IRIX's `routed` learns it from the emulator's RIP announcements. Old `ftp` clients work without a passive mode; their active transfers are turned into passive ones on the way.
+
+Connections *to* the guest need a forwarded port. `--forward 2323:23` lets `telnet 127.0.0.1 2323` on the Mac reach IRIX; only programs on this Mac can use it. **IRIX 5.3 is decades out of date and has accounts without passwords**, so think before exposing it further.
+
+Not included: network booting, incoming UDP, IPv6, and Ethernet bridging to the local network.
+
 ## Debugging and automation
 
 Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful options include:
@@ -93,6 +116,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--instructions N` | Stop after a bounded instruction count |
 | `--screenshot /absolute/path/image.png` | Save the display on exit |
 | `--control /path/to/control.txt` | Consume appended control commands |
+| `--forward 2323:23` | Lead a TCP port of this Mac to the guest |
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 

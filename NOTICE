@@ -38,5 +38,11 @@ Hardware behaviour was taken from these public, non-GPL sources:
         from <sys/hdsp.h> and <sys/hdsp_kern.h> of IRIX 5.3;
       - behaviour from reading how the IP20 boot PROM, IRIX 5.3's kernel
         driver and its DSP program use the hardware.
+  - Ethernet (Seeq 80C03 and the HPC1.5's DMA channel):
+      - register names and bits from NetBSD's seeq8003reg.h and hpcreg.h (BSD
+        licensed) and MAME's src/mame/sgi/hpc1.cpp and
+        src/devices/machine/edlc.cpp (BSD-3-Clause); no code is included;
+      - descriptor and interrupt behaviour from reading IRIX 5.3's driver.
+  - The user-mode network was written from the protocols' RFCs.
     None of these sources is GPL licensed. IRIX itself is not part of this
     repository.

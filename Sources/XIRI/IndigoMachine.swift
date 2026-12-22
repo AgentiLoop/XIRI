@@ -50,6 +50,8 @@ public final class IndigoMachine {
     public static let serialInterruptLocalZeroBit = 5
     /// INT2 local 0 bit of the WD33C93A SCSI controller (hpc.c device table).
     public static let scsiInterruptLocalZeroBit = 2
+    /// INT2 local 0 bit of the Ethernet channel (IRIX 5.3 if_ec2.o: setlclvector 3).
+    public static let ethernetInterruptLocalZeroBit = 3
     /// INT2 local 0 bit of the MC's graphics DMA engine (IRIX LIO_GDMA).
     public static let graphicsDMAInterruptLocalZeroBit = 4
     /// INT2 local 1 bit of the audio processor (IRIX 5.3 hdsp.o: setlclvector 12).
@@ -69,6 +71,7 @@ public final class IndigoMachine {
     public private(set) var expressGraphics: ExpressGraphics?
     /// The board whose screen the host shows: GR2 when fitted, else LG1.
     public var screenImageSource: IndigoScreenImageSource { expressGraphics ?? entryGraphics }
+    public var ethernetController: SeeqEthernetController { peripheralController.ethernetController }
     public var audioSystem: IndigoAudioSystem { peripheralController.audioSystem }
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
@@ -157,7 +160,18 @@ public final class IndigoMachine {
             interruptController.setLocalInterruptSource(group: 1, bit: IndigoMachine.audioInterruptLocalOneBit, asserted: asserted)
         }
 
-        timedDevices = [audioSystem, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        let ethernetController = peripheralController.ethernetController
+        ethernetController.mainMemoryReader = { [physicalAddressSpace] address, byteCount in
+            physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: address, byteCount: byteCount)
+        }
+        ethernetController.mainMemoryWriter = { [physicalAddressSpace] bytes, address in
+            physicalAddressSpace.copyIntoPhysicalMemory(bytes, physicalAddress: address)
+        }
+        ethernetController.interruptLineSetter = { [interruptController] asserted in
+            interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.ethernetInterruptLocalZeroBit, asserted: asserted)
+        }
+
+        timedDevices = [audioSystem, ethernetController, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
         if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 { timedDevices.append(entryGraphics) }
         if let expressGraphics { timedDevices.append(expressGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in
