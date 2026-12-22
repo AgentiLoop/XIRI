@@ -2,7 +2,7 @@
 
 ## Status
 
-**Host generator tested; cycle-6 guest transfer verified; hook execution NOT verified.**
+**Cycle 7: depth-24 post-flush blocking/resume verified; GPU completion and ordered animation NOT verified.**
 This is a diagnostic transfer/hook preparation step, not passing animation
 validation, a production renderer fix, or proof of GPU completion.
 
@@ -112,10 +112,56 @@ original images and unrelated renderer edits were preserved. No parity folders
 were supplied or known; none were mirrored. Assumption: diagnostic temporary
 files in the existing disposable guest remain permitted.
 
+## Cycle 7 — depth-24 gate execution verified
+
+Guest viewer PID 631 was launched with the verified temporary library and
+`/tmp/xiri-stepped.iv`. LD_LIBRARY_PATH was unset immediately afterward. The
+existing FIFO was confirmed to be a named pipe. Older viewers, installed library,
+original images and headless emulator PID 51424 were preserved.
+
+Drawable 0x3c00078 was depth 24 TrueColor visual 0x2e, IsViewable, 460x450 at
+(30,30) before and after the experiment. The viewer emitted one flush marker.
+Two captures separated by 4,000 million instructions were identical within the
+drawable; the marker count remained one. Each of two single-byte A FIFO writes
+returned status zero and was followed by exactly one additional marker. Each
+new block was captured twice across another 4,000 million instructions with no
+additional marker or gate error.
+
+`check_frame_gate.py` (465249e) passed the complete six-capture evidence set.
+Blocks 0, 1, 2 had marker counts 1, 2, 3 and analytic poses 0, 3, 0 respectively.
+Every pair was identical, with zero mismatches across 203,634 checked pixels,
+14,580 red pixels and 3,240 green pixels. The fixed-pose two-pixel edge exclusion
+applies. No captures were discarded. The checker requires unchanged drawable
+properties, exact marker counts, no error, successful acknowledgment transcripts,
+stable analytic pairs and a changed pose. Acceptance and 12 rejection self-tests
+passed.
+
+**Post-flush blocking/resume is verified, not ordered animation.** The observed
+0→3→0 progression skips poses. Guest time continues while the viewer is blocked.
+Instruction delays measure observed blocked stability, not GPU completion.
+Neither glFlush nor stable samples establishes a hardware completion boundary.
+
+Evidence in the existing session directory:
+
+* `cycle7-launch.txt`, `gate7-process.txt`: launch and process observation.
+* `gate7-before.txt`, `gate7-after.txt`: drawable queries.
+* `gate7-{0,1,2}-{before,after}-log.txt`: six marker snapshots.
+* `gate7-ack0.txt`, `gate7-ack1.txt`: successful acknowledgments.
+* `gate7-{0,1,2}-{0,1}.png`: all six captures.
+* `cycle7-gate-result.json`: passing gate-only result.
+* `run.log`, `control.txt`: command chronology.
+
+The viewer is left blocked at marker three on the shared FIFO; inspect it before
+reusing the FIFO or launching another gated viewer. Release build and all 224
+package tests passed (host-local December 21, 2026 21:42:18). Logs:
+`/tmp/xiri-cycle7-build.log`, `/tmp/xiri-cycle7-tests.log`.
+No renderer edits staged. No parity folders supplied or known; none mirrored.
+Assumption: an additional temporary diagnostic viewer was permitted.
+
 ## Next
 
-Verify markers, stable captures during a blocked gate, and resumed redraw after
-one acknowledgment, confirming actual drawable depth. A post-flush gate
-alone cannot satisfy the stricter completion criterion or deterministic pose
-ordering. Continuous animation, broader OpenGL, System Tour and buttonfly remain
-unverified; the cycle-4 failed sequence remains unchanged.
+Control the scene clock or step explicitly so acknowledgment advances exactly
+one expected pose rather than sampling elapsed guest time. Preserve the cycle-4
+failure and this 0→3→0 result without calling either ordered animation. GPU
+completion, continuous animation, broader OpenGL, System Tour and buttonfly
+remain unverified. Overall goal not reached.
