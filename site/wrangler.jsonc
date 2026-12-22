@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "xiri-xcf-ai",
+  "account_id": "de8aa8c61fee13dabcdd934006b20d89",
+  "compatibility_date": "2026-12-12",
+  "routes": [{ "pattern": "xiri.xcf.ai", "custom_domain": true }],
+  "assets": { "directory": "./public" }
+}
