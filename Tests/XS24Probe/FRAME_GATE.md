@@ -2,7 +2,7 @@
 
 ## Status
 
-**Host generator tested; guest deployment and execution NOT verified.**
+**Host generator tested; cycle-6 guest transfer verified; hook execution NOT verified.**
 This is a diagnostic transfer/hook preparation step, not passing animation
 validation, a production renderer fix, or proof of GPU completion.
 
@@ -71,11 +71,51 @@ The installed library and original disk images were not written. Existing
 renderer source edits were not staged. No parity folders were supplied; previous
 cycle metadata search identified none; no mirroring was performed.
 
+## Cycle 6 — binary transfer verified
+
+The cycle-5 failure above is historical. **Guest library transfer is now
+verified; hook execution remains unverified.** No gated viewer was launched.
+
+`serial_transfer.py` uses binary log streams with byte offsets, unique
+acknowledgment lines carrying csh `$status`, a bounded timeout, and serial lines
+limited to 240 bytes. Echoed commands are not accepted as acknowledgment.
+The guest must already be at a prompt with history expansion disabled.
+The helper does not load libraries or independently verify transferred contents.
+Timeouts leave potentially pending commands: stop and inspect before retrying.
+
+The cycle-5 last command had completed. Its log prefix was 181,813 bytes but
+only 178,148 characters after text-mode newline translation. Using a byte-size
+offset to slice `read_text()` therefore skipped new output. The new self-test
+covers byte offsets across CRLF/non-ASCII prefixes, acknowledgment boundaries
+and nonzero status, all-byte uuencoding roundtrip, and command/path rejection.
+
+Live transfer first sent a 336-byte probe containing every byte value plus 80
+trailing zero bytes. Read-only EFS extraction after guest `sync` matched the
+host input exactly. Four replacement fragments (20, 4, 4 and 596 bytes) were
+then transferred with uudecode. Existing unchanged slices were checked against
+the original library; a missing tail was recreated with two acknowledged dd
+commands. All slices were checked before concatenation.
+
+The complete guest `/tmp/xiri-gate-lib/libInventorXt.so.2` was read back after
+`sync` and compared byte-for-byte with the guarded host output: **1,244,812
+bytes**, SHA-256
+`86e7f471685a79ec6fb7341912cee89352f832a8127b0132128552f2ef89764c`.
+This supersedes the cycle-5 invalid-fragment state for this specific session.
+No gate marker, blocking or resume was tested.
+
+Evidence is in the session's `run.log`, `control.txt` and
+`cycle6-transfer-result.txt`. The helper self-test and release build passed;
+all 224 package tests passed at tool-local December 21, 2026 21:32:30.
+Logs: `/tmp/xiri-cycle6-build.log`, `/tmp/xiri-cycle6-tests.log`.
+Transfer helper commit: 32eadeb. Existing emulator sessions, installed library,
+original images and unrelated renderer edits were preserved. No parity folders
+were supplied or known; none were mirrored. Assumption: diagnostic temporary
+files in the existing disposable guest remain permitted.
+
 ## Next
 
-First establish a reliable binary transfer with exact byte-for-byte verification
-before loading the temporary library. Then verify markers, stable captures during
-a blocked gate, and resumed redraw after one acknowledgment. A post-flush gate
+Verify markers, stable captures during a blocked gate, and resumed redraw after
+one acknowledgment, confirming actual drawable depth. A post-flush gate
 alone cannot satisfy the stricter completion criterion or deterministic pose
 ordering. Continuous animation, broader OpenGL, System Tour and buttonfly remain
 unverified; the cycle-4 failed sequence remains unchanged.
