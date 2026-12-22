@@ -84,6 +84,23 @@ struct ExpressGraphicsFrameBuffer {
         changeCount &+= 1
     }
 
+    /// One pixel, x to the right and y up from the bottom left corner. The
+    /// caller has clipped it to the screen and reports the change afterwards.
+    mutating func combinePixel(x: Int, bottomUpY: Int, source: UInt32, writeMask: UInt32, rasterOperation: UInt32) {
+        let index = bottomUpY * Self.width + x
+        let destination = pixelWords[index]
+        let result = rasterOperation & 0xf == 3 ? source
+            : Self.rasterOperationResult(rasterOperation, source: source, destination: destination)
+        pixelWords[index] = destination & ~writeMask | result & writeMask
+    }
+
+    mutating func noteChange() { changeCount &+= 1 }
+
+    /// The four clipping-ID planes of a pixel, bits 31...28 of its word.
+    func clippingIdentifier(x: Int, bottomUpY: Int) -> UInt32 {
+        pixelWords[bottomUpY * Self.width + x] >> 28
+    }
+
     func pixelWord(x: Int, topDownY: Int) -> UInt32 {
         pixelWords[(Self.height - 1 - topDownY) * Self.width + x]
     }

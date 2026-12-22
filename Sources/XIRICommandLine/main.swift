@@ -28,7 +28,8 @@ usage: xiri [options]
   --mouse-at <n>=<dx>,<dy>[,<buttons>]  move the mouse (x right, y up) after n million instructions; buttons is any of l, m, r held down (repeatable)
   --control <file>       follow <file> for commands while running, one per line:
                          mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
-                         shot <file.png> | trace on|off | faults on|off | commands | quit
+                         shot <file.png> | trace on|off | faults on|off | commands | quit |
+                         gr2log <file>|off (XS24: log command FIFO and HQ2 register accesses)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
                          the machine then runs no faster than a real 100 MHz Indigo
@@ -53,6 +54,8 @@ var stopExceptionCode: UInt32?
 var dumpsState = false
 var memoryDumpRequests: [(address: UInt32, length: Int, path: String)] = []
 var showsWindow = false
+/// Set by the control command `gr2log <file>`: every command FIFO and HQ2 register access of the XS24 board.
+var graphicsCommandLog: FileHandle?
 var runsXS24Probe = false
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
@@ -176,6 +179,18 @@ if let graphics = machine.expressGraphics, !runsXS24Probe {
     // Without the probe the run goes on; say what the board could not answer.
     var reportedAccessCount = 0
     graphics.registerAccessHandler = { [weak machine] access in
+        if let log = graphicsCommandLog, let machine,
+           (0x40000..<0x60000).contains(access.offset) || (0x6a000..<0x6b004).contains(access.offset)
+            || (access.offset < 0x20000 && !access.wasWrite) {
+            // One line an access: F<word index> for the command FIFO, else the offset.
+            // Shared memory reads are logged too (readbacks).
+            let place = (0x40000..<0x60000).contains(access.offset) ? String(format: "F%03x", (access.offset - 0x40000) / 4)
+                                                 : String(format: "%05x", access.offset)
+            let value = access.value.map { String(format: "%08llx", $0) } ?? "-"
+            log.write(String(format: "%@ %@ %@%@ pc=%08x\n", access.wasWrite ? "W" : "R", place, value,
+                             access.handled ? "" : " UNSUPPORTED",
+                             machine.processor.currentInstructionAddress).data(using: .utf8)!)
+        }
         guard !access.handled, reportedAccessCount < 16, let machine else { return }
         reportedAccessCount += 1
         let value = access.value.map { String(format: "%llx", $0) } ?? "-"
@@ -357,6 +372,13 @@ func runControlCommands() {
                 report += String(format: "  REX command %08x executed %d times\n", command, count)
             }
             FileHandle.standardError.write(report.data(using: .utf8)!)
+        case "gr2log":
+            // gr2log <file> starts a log of XS24 command FIFO and HQ2 register accesses; gr2log off ends it.
+            try? graphicsCommandLog?.close()
+            graphicsCommandLog = nil
+            if argument != "off", FileManager.default.createFile(atPath: argument, contents: nil) {
+                graphicsCommandLog = FileHandle(forWritingAtPath: argument)
+            }
         case "quit":
             machine.requestStop(reason: "quit from the control file")
         default:

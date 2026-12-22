@@ -273,7 +273,10 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
 
     private func writeDMADataPort(value: UInt32) -> Bool {
         switch windowSystemCommandInterpreter.receiveDMAWord(value, frameBuffer: &frameBuffer) {
-        case .noTransferPending: return false
+        case .noTransferPending:
+            guard let completed = geometryCommandInterpreter.receiveDMAWord(value, frameBuffer: &frameBuffer) else { return false }
+            if completed { commandEngine.raiseFinishFlagTwo() }
+            return true
         case .accepted: return true
         case .completedTransfer:
             commandEngine.raiseFinishFlagTwo()
@@ -287,11 +290,37 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         return UInt64(next.word)
     }
 
+    /// IRIS GL and OpenGL commands of graphics programs.
+    private(set) var geometryCommandInterpreter = ExpressGraphicsGeometryCommandInterpreter()
+
+    private func receiveGeometryWord(fifoWordIndex: UInt32, value: UInt32) -> Bool? {
+        switch geometryCommandInterpreter.receive(fifoWordIndex: fifoWordIndex, value: value, frameBuffer: &frameBuffer) {
+        case .notAGeometryCommand:
+            return nil
+        case .accepted:
+            return true
+        case .rejected:
+            return false
+        case .completed(let sharedMemoryWords, let raisesFinishFlagThree):
+            for word in sharedMemoryWords { writeSharedMemoryWord(index: word.wordIndex, value: word.value) }
+            if raisesFinishFlagThree { commandEngine.raiseFinishFlagThree() }
+            return true
+        }
+    }
+
+    /// Four command sets share the FIFO: the text console's, the kernel's
+    /// requests, the X server's and the graphics libraries'. Their command
+    /// numbers do not overlap. Arguments arrive at a data word (FIFO word 479
+    /// or 0, with or without conversion bits) and belong to the command in
+    /// progress. A command word ends an open record stream; a command with a
+    /// fixed number of words must be complete before the next command.
     private func receiveCommandFIFOWord(fifoWordIndex: UInt32, value: UInt32) -> Bool {
-        let isDataWord = ExpressGraphicsTextportCommandInterpreter.dataWordIndices.contains(fifoWordIndex)
+        let entry = fifoWordIndex & ExpressGraphicsGeometryCommandInterpreter.entryMask
+        let isDataWord = fifoWordIndex < 0x8000 && (entry == ExpressGraphicsGeometryCommandInterpreter.dataEntry || entry == 0)
         let commandInProgress = textportCommandInterpreter.isWaitingForArguments
             || kernelRequestInterpreter.isWaitingForArguments
             || windowSystemCommandInterpreter.isReceivingDataWords
+            || geometryCommandInterpreter.isWaitingForDataWords
         if microcodeAwaitsStartArgument, !commandInProgress {
             microcodeAwaitsStartArgument = false
             if isDataWord {
@@ -302,35 +331,57 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
                 return true
             }
         }
-        if !isDataWord, kernelRequestInterpreter.isWaitingForArguments { return false }
-        if !textportCommandInterpreter.isWaitingForArguments, !kernelRequestInterpreter.isWaitingForArguments {
-            // A command word ends a record stream; a fixed command must be
-            // complete before the next one.
-            if !isDataWord, windowSystemCommandInterpreter.isWaitingForArguments { return false }
-            if windowSystemCommandInterpreter.isReceivingDataWords || !isDataWord,
-               let accepted = receiveWindowSystemWord(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
-                return accepted
+        if isDataWord {
+            if textportCommandInterpreter.isWaitingForArguments {
+                return textportCommandInterpreter.receive(fifoWordIndex: fifoWordIndex, value: value, frameBuffer: &frameBuffer)
             }
-            if !isDataWord { windowSystemCommandInterpreter.endOpenStream() }
-        }
-        if !textportCommandInterpreter.isWaitingForArguments {
-            switch kernelRequestInterpreter.receive(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
-            case .waitingForArguments:
-                return true
-            case .completed(let request):
-                if request == .switchRenderingContext {
-                    // The mailbox the kernel reads next: words of main and of
-                    // extended context state to save. None is kept here.
-                    writeSharedMemoryWord(index: 0x302, value: 0)
-                    writeSharedMemoryWord(index: 0x304, value: 0)
-                }
-                commandEngine.raiseFinishFlagTwo()
-                return true
-            case .notAKernelRequest:
-                break
+            if kernelRequestInterpreter.isWaitingForArguments {
+                return receiveKernelRequestWord(fifoWordIndex: fifoWordIndex, isDataWord: true, value: value) ?? false
             }
+            if windowSystemCommandInterpreter.isReceivingDataWords {
+                return receiveWindowSystemWord(fifoWordIndex: fifoWordIndex, isDataWord: true, value: value) ?? false
+            }
+            if geometryCommandInterpreter.isWaitingForDataWords {
+                return receiveGeometryWord(fifoWordIndex: fifoWordIndex, value: value) ?? false
+            }
+            return false
         }
+        if textportCommandInterpreter.isWaitingForArguments || kernelRequestInterpreter.isWaitingForArguments
+            || windowSystemCommandInterpreter.isWaitingForArguments {
+            return false
+        }
+        if let accepted = receiveWindowSystemWord(fifoWordIndex: fifoWordIndex, isDataWord: false, value: value) {
+            geometryCommandInterpreter.abandonPendingCommand()
+            return accepted
+        }
+        windowSystemCommandInterpreter.endOpenStream()
+        if let accepted = receiveKernelRequestWord(fifoWordIndex: fifoWordIndex, isDataWord: false, value: value) {
+            geometryCommandInterpreter.abandonPendingCommand()
+            return accepted
+        }
+        if let accepted = receiveGeometryWord(fifoWordIndex: fifoWordIndex, value: value) { return accepted }
         return textportCommandInterpreter.receive(fifoWordIndex: fifoWordIndex, value: value, frameBuffer: &frameBuffer)
+    }
+
+    private func receiveKernelRequestWord(fifoWordIndex: UInt32, isDataWord: Bool, value: UInt32) -> Bool? {
+        switch kernelRequestInterpreter.receive(fifoWordIndex: fifoWordIndex, isDataWord: isDataWord, value: value) {
+        case .notAKernelRequest:
+            return nil
+        case .waitingForArguments:
+            return true
+        case .completed(let request):
+            if request == .newContextBoardCode { return true }
+            if request == .switchRenderingContext, let current = kernelRequestInterpreter.currentContext {
+                // The mailbox the kernel reads next: words of main and of
+                // extended context state to save. None: every context's
+                // state is kept by the geometry command interpreter.
+                writeSharedMemoryWord(index: 0x302, value: 0)
+                writeSharedMemoryWord(index: 0x304, value: 0)
+                geometryCommandInterpreter.switchContext(identifier: current.identifier, state: current.state)
+            }
+            commandEngine.raiseFinishFlagTwo()
+            return true
+        }
     }
 
     private func commandFIFOWordIndex(offset: UInt32, byteCount: Int) -> UInt32? {
@@ -358,6 +409,13 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             summary += "\n  textport command \(command.rawValue) (\(command)) completed \(count) times"
         }
         if let microcodeStartArgument { summary += "\n  microcode start argument \(microcodeStartArgument)" }
+        let geometryCounts = geometryCommandInterpreter.completedCommandCounts.sorted { $0.key < $1.key }
+            .map { String(format: "%03x:%d", $0.key, $0.value) }.joined(separator: " ")
+        if !geometryCounts.isEmpty {
+            summary += "\n  geometry commands (entry:count) \(geometryCounts)"
+            summary += "\n  geometry primitives drawn \(geometryCommandInterpreter.drawnPrimitiveCount)"
+                + " abandoned commands \(geometryCommandInterpreter.abandonedCommandCount)"
+        }
         for (command, count) in windowSystemCommandInterpreter.completedCommandCounts.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             summary += "\n  window system command \(command.rawValue) (\(command)) completed \(count) times"
         }
@@ -454,8 +512,12 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
             handled = true
         } else if Self.touchesDisplayState(offset: offset) {
             displayStateLock.lock()
+            let previousChangeCount = frameBuffer.changeCount
             handled = writeBoardControl(offset: offset, byteCount: byteCount, value: value)
-            if handled { displayGeneration &+= 1 }
+            let isDisplayRegister = (0x0006_c000..<0x0006_c200).contains(offset)
+            if handled && (isDisplayRegister || frameBuffer.changeCount != previousChangeCount) {
+                displayGeneration &+= 1
+            }
             displayStateLock.unlock()
         } else {
             handled = writeBoardControl(offset: offset, byteCount: byteCount, value: value)

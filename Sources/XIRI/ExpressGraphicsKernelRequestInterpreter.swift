@@ -13,6 +13,9 @@
 
 struct ExpressGraphicsKernelRequestInterpreter {
     enum Request: UInt32 {
+        /// A code for the board and monitor, sent when a context is new.
+        /// Nothing is waited for afterwards.
+        case newContextBoardCode = 0x001
         /// Context identifier, then the context's state and its mode.
         case switchRenderingContext = 0x1f0
         /// One argument, 0 or 1 by board and mode; meaning not documented.
@@ -25,7 +28,7 @@ struct ExpressGraphicsKernelRequestInterpreter {
     enum Outcome {
         case notAKernelRequest
         case waitingForArguments
-        /// The kernel now waits for finish flag 2.
+        /// The kernel now waits for finish flag 2, except after the board code.
         case completed(Request)
     }
 

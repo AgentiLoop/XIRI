@@ -6,3 +6,6 @@ DerivedData/
 /images/
 .agent/
 /indigo_r4400/
+__pycache__/
+*.py[cod]
+.wrangler/

@@ -885,7 +885,7 @@ final class ExpressGraphicsTests: XCTestCase {
         // An argument with no command; finish, line and unassigned word indices.
         try bus.writeWord(0x1f04_0000, 1)
         try bus.writeWord(0x1f04_077c, 1)
-        for fifoWordIndex: UInt32 in [1, 400, 403, 407, 410, 478, 485, 0x7fff] {
+        for fifoWordIndex: UInt32 in [2, 400, 403, 407, 410, 478, 488, 0x7fff] {
             try bus.writeWord(0x1f04_0000 + fifoWordIndex * 4, 1)
         }
         XCTAssertEqual(faults.count, 10)
