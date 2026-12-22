@@ -117,6 +117,13 @@ extension ExpressGraphics: IndigoScreenImageSource {
         return displayGeneration
     }
 
+    /// A native presenter can defer a window-copy frame until its expose repaint settles.
+    /// Guest framebuffer contents and readback are not deferred.
+    public var completedScreenCopyCount: Int {
+        displayStateLock.lock(); defer { displayStateLock.unlock() }
+        return windowSystemCommandInterpreter.completedCommandCounts[.copyRectangle, default: 0]
+    }
+
     /// Where the cursor glyph's top left corner is on the screen. The cursor
     /// registers count from a point left of and above the picture; the
     /// horizontal offset applies only while the standard timing table (at
