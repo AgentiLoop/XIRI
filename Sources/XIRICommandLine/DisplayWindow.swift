@@ -35,8 +35,9 @@ struct WindowCopyPresentationGate {
         observedGeneration = generation
         observedCopyCount = copyCount
         guard let start = pendingSince else { return true }
-        // Coalesce copy/expose bursts, but never starve continuously drawing applications.
-        guard now - lastChange >= 0.1 || now - start >= 0.25 else { return false }
+        // The captured copy/expose transition lasted 0.43 s with screenshot sampling.
+        // Keep a short grace period as well as a quiet interval; cap continuous redraws.
+        guard (now - start >= 0.5 && now - lastChange >= 0.1) || now - start >= 1.0 else { return false }
         pendingSince = nil
         return true
     }
