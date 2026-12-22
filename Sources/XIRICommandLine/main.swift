@@ -29,11 +29,14 @@ usage: xiri [options]
   --control <file>       follow <file> for commands while running, one per line:
                          mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
                          shot <file.png> | trace on|off | faults on|off | commands | quit |
-                         gr2log <file>|off (XS24: log command FIFO and HQ2 register accesses)
+                         gr2log <file>|off (XS24: log command FIFO and HQ2 register accesses) |
+                         record <file.wav>|off (sound output)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
+  --no-sound             with --window, do not play the guest's sound on the Mac
+  --record-audio <file.wav>  save everything the audio system plays, 48 kHz stereo
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
@@ -48,6 +51,11 @@ usage: xiri [options]
 Press Ctrl-] to quit.
 """
 
+func startRecordingAudio(_ path: String) {
+    audioRecorder = AudioFileRecorder(path: path)
+    if audioRecorder == nil { FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!) }
+}
+
 var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
@@ -59,6 +67,9 @@ var showsWindow = false
 /// Set by the control command `gr2log <file>`: every command FIFO and HQ2 register access of the XS24 board.
 var graphicsCommandLog: FileHandle?
 var runsXS24Probe = false
+var audioRecorder: AudioFileRecorder?
+var playsSound = true
+var soundOutput: SoundOutput?
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
@@ -139,6 +150,8 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.append(("ConsoleOut", "video()"))
         configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
     case "--window": showsWindow = true
+    case "--no-sound": playsSound = false
+    case "--record-audio": startRecordingAudio(nextValue())
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
     case "--xs24": configuration.usesExperimentalXS24 = true
@@ -176,6 +189,14 @@ do {
 } catch {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
+}
+if showsWindow && playsSound {
+    soundOutput = SoundOutput()
+    machine.audioSystem.followsHostClock = soundOutput != nil
+}
+machine.audioSystem.outputFrameHandler = { left, right, sampleRate in
+    soundOutput?.append(left: left, right: right, sampleRate: sampleRate)
+    audioRecorder?.append(left: left, right: right, sampleRate: sampleRate)
 }
 if let graphics = machine.expressGraphics, !runsXS24Probe {
     FileHandle.standardError.write("xiri: experimental XS24 board, drawing with \(graphics.drawsWithMetal ? "Metal" : "the CPU")\n".data(using: .utf8)!)
@@ -382,6 +403,10 @@ func runControlCommands() {
             if argument != "off", FileManager.default.createFile(atPath: argument, contents: nil) {
                 graphicsCommandLog = FileHandle(forWritingAtPath: argument)
             }
+        case "record":
+            audioRecorder?.flush()
+            audioRecorder = nil
+            if argument != "off" { startRecordingAudio(argument) }
         case "quit":
             machine.requestStop(reason: "quit from the control file")
         default:
@@ -443,6 +468,7 @@ func runEmulationAndReport() {
         }
     }
     flushConsoleOutput()
+    audioRecorder?.flush()
     if dumpsState {
         let processor = machine.processor
         let interrupts = machine.interruptController
@@ -467,6 +493,7 @@ func runEmulationAndReport() {
         for (command, count) in machine.entryGraphics.executedCommandCounts.sorted(by: { $0.value > $1.value }) {
             report += String(format: "  REX command %08x executed %d times\n", command, count)
         }
+        report += machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "")
         if let graphics = machine.expressGraphics { report += graphics.diagnosticSummary }
         FileHandle.standardError.write(report.data(using: .utf8)!)
     }

@@ -30,5 +30,13 @@ Hardware behaviour was taken from these public, non-GPL sources:
         vc1.cpp, files that carry the BSD-3-Clause licence; no MAME code is
         included;
       - Brooktree 1989 Product Databook, Bt479 section, for the colour map.
+  - Audio (DSP56001 and the HPC1.5's DSP interface):
+      - the instruction set from the DSP56003 package by the same author
+        (MIT licence), written from Motorola's DSP56000 Family Manual;
+      - register addresses and the memory map from comments in MAME's
+        src/mame/sgi/hpc1.cpp (BSD-3-Clause; no code is included) and names
+        from <sys/hdsp.h> and <sys/hdsp_kern.h> of IRIX 5.3;
+      - behaviour from reading how the IP20 boot PROM, IRIX 5.3's kernel
+        driver and its DSP program use the hardware.
     None of these sources is GPL licensed. IRIX itself is not part of this
     repository.

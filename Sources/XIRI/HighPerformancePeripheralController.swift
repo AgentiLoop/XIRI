@@ -8,8 +8,8 @@
 //   0x0088-0x009f  SCSI DMA channel      (WesternDigitalSCSIController)
 //   0x0100-0x011f  Seeq 8003 Ethernet controller registers (SeeqEthernetController)
 //   0x0120-0x0127  WD33C93A SCSI controller: address/aux status, data
-//   0x0180-0x01b7  Hollywood audio DSP registers  (storage only)
-//   0x60000-0x7ffff Hollywood DSP SRAM, 24-bit words in 32-bit slots (storage)
+//   0x0180-0x01b7  Hollywood audio DSP registers  (IndigoAudioSystem)
+//   0x60000-0x7ffff Hollywood DSP SRAM, 24-bit words in 32-bit slots
 //   0x00c0  endianness / revision      (HPC1_BIGENDIAN, revision 1.5 in bits 7:6)
 //   0x01bf  auxiliary register         (console LED, serial EEPROM pins)
 //   0x50000 system ID / board revision (read at physical 0x1fbd0000)
@@ -27,8 +27,7 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
     var dmaChannelRegisters = [UInt32](repeating: 0, count: 0xc0 / 4)
     public let scsiController: WesternDigitalSCSIController
     public let ethernetController = SeeqEthernetController()
-    var audioProcessorRegisters = [UInt32](repeating: 0, count: 0x38 / 4)
-    var audioProcessorStaticMemory = [UInt32](repeating: 0, count: 0x20000 / 4)
+    public let audioSystem = IndigoAudioSystem()
 
     public init(scsiController: WesternDigitalSCSIController) {
         self.scsiController = scsiController
@@ -50,14 +49,14 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
         case 0x0000..<0x00c0:
             return UInt64(dmaChannelRegisters[Int(offset >> 2)])
         case 0x0180..<0x01b8:
-            return UInt64(audioProcessorRegisters[Int((offset - 0x180) >> 2)])
+            return UInt64(audioSystem.readHostRegister(offset: offset))
         case 0x60000..<0x80000:
             guard [1, 2, 4, 8].contains(byteCount), offset <= 0x80000 - UInt32(byteCount) else { return nil }
             var value: UInt64 = 0
             for byteIndex in 0..<byteCount {
                 let address = offset - 0x60000 + UInt32(byteIndex)
                 let shift = (3 - (address & 3)) * 8
-                let byte = (audioProcessorStaticMemory[Int(address >> 2)] >> shift) & 0xff
+                let byte = (audioSystem.sharedMemory[Int(address >> 2)] >> shift) & 0xff
                 value = (value << 8) | UInt64(byte)
             }
             return value
@@ -92,19 +91,7 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)
             return true
         case 0x0180..<0x01b8:
-            // Register widths: BSD-3-Clause MAME src/mame/sgi/hpc1.cpp.
-            // DSP execution and counter timing remain unimplemented.
-            let register = offset & ~3
-            let mask: UInt32
-            switch register {
-            case 0x194: return true // Read-only counter.
-            case 0x180, 0x184, 0x188, 0x18c, 0x198, 0x19c, 0x1b4: mask = 0xffff
-            case 0x190: mask = 0x3
-            case 0x1a0, 0x1a4: mask = 0x7
-            case 0x1b0: mask = 0xff
-            default: mask = .max
-            }
-            audioProcessorRegisters[Int((register - 0x180) >> 2)] = UInt32(truncatingIfNeeded: value) & mask
+            audioSystem.writeHostRegister(offset: offset, value: UInt32(truncatingIfNeeded: value))
             return true
         case 0x60000..<0x80000:
             guard [1, 2, 4, 8].contains(byteCount), offset <= 0x80000 - UInt32(byteCount) else { return false }
@@ -113,7 +100,7 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
                 let shift = (3 - (address & 3)) * 8
                 let byte = UInt32(truncatingIfNeeded: value >> ((byteCount - 1 - byteIndex) * 8)) & 0xff
                 let index = Int(address >> 2)
-                audioProcessorStaticMemory[index] = ((audioProcessorStaticMemory[index] & ~(0xff << shift))
+                audioSystem.sharedMemory[index] = ((audioSystem.sharedMemory[index] & ~(0xff << shift))
                     | (byte << shift)) & 0x00ff_ffff
             }
             return true

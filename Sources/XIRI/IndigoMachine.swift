@@ -52,6 +52,8 @@ public final class IndigoMachine {
     public static let scsiInterruptLocalZeroBit = 2
     /// INT2 local 0 bit of the MC's graphics DMA engine (IRIX LIO_GDMA).
     public static let graphicsDMAInterruptLocalZeroBit = 4
+    /// INT2 local 1 bit of the audio processor (IRIX 5.3 hdsp.o: setlclvector 12).
+    public static let audioInterruptLocalOneBit = 4
 
     public let configuration: Configuration
     public let physicalAddressSpace: PhysicalAddressSpace
@@ -67,6 +69,7 @@ public final class IndigoMachine {
     public private(set) var expressGraphics: ExpressGraphics?
     /// The board whose screen the host shows: GR2 when fitted, else LG1.
     public var screenImageSource: IndigoScreenImageSource { expressGraphics ?? entryGraphics }
+    public var audioSystem: IndigoAudioSystem { peripheralController.audioSystem }
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []
@@ -147,7 +150,14 @@ public final class IndigoMachine {
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.graphicsDMAInterruptLocalZeroBit, asserted: asserted)
         }
 
-        timedDevices = [memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        let audioSystem = peripheralController.audioSystem
+        audioSystem.mainMemoryReader = { [physicalAddressSpace] address in try? physicalAddressSpace.readWord(address & ~3) }
+        audioSystem.mainMemoryWriter = { [physicalAddressSpace] address, value in try? physicalAddressSpace.writeWord(address & ~3, value) }
+        audioSystem.interruptLineSetter = { [interruptController] asserted in
+            interruptController.setLocalInterruptSource(group: 1, bit: IndigoMachine.audioInterruptLocalOneBit, asserted: asserted)
+        }
+
+        timedDevices = [audioSystem, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
         if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 { timedDevices.append(entryGraphics) }
         if let expressGraphics { timedDevices.append(expressGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in

@@ -2,7 +2,7 @@
 
 **An SGI IRIS Indigo emulator for macOS, written in Swift.**
 
-XIRI recreates the IP20 workstation with a MIPS R4000 processor, file-backed SCSI storage, keyboard and mouse input, and a native Mac display window. Explore the Indigo's graphics environment with LG1 Entry graphics or the experimental 24-bit XS24/GR2 implementation.
+XIRI recreates the IP20 workstation with a MIPS R4000 processor, its DSP56001 audio system, file-backed SCSI storage, keyboard and mouse input, and a native Mac display window. Explore the Indigo's graphics environment with LG1 Entry graphics or the experimental 24-bit XS24/GR2 implementation.
 
 [Website](https://xiri.xcf.ai) · [Source](https://github.com/AgentiLoop/XIRI) · [Issues](https://github.com/AgentiLoop/XIRI/issues) · [MIT license](LICENSE)
 
@@ -71,6 +71,16 @@ Retained validation reports describe:
 
 See [XS24.md](XS24.md) for the development record. Reports describe specific test setups and may reference local temporary evidence that is not bundled with this repository.
 
+## Sound
+
+The Indigo's audio processor, a Motorola DSP56001, runs the guest's own DSP programs. With `--window` the Mac plays the result; `--no-sound` turns that off, and `--record-audio out.wav` (or the control command `record out.wav`) saves it.
+
+- **The startup tune is the PROM's own**, synthesized by the DSP program in your PROM image, not a recording.
+- **IRIX 5.3** reports `Iris Audio Processor: revision 10`, loads `/usr/etc/audio/hdsp.lod` and plays sound files. Recordings of 16 kHz and 44.1 kHz stereo files match the files, scaled by the output level.
+- An installation made without audio creates its `/dev/hdsp` files during the first start; sound works from the second one, or after `/usr/etc/audio/dsploader -a /usr/etc/audio/hdsp.lod`.
+
+Not modelled: microphone and line input (silent), digital input and output. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
+
 ## Debugging and automation
 
 Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful options include:
@@ -83,9 +93,10 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--instructions N` | Stop after a bounded instruction count |
 | `--screenshot /absolute/path/image.png` | Save the display on exit |
 | `--control /path/to/control.txt` | Consume appended control commands |
+| `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 
