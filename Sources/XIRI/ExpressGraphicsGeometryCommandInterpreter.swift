@@ -16,7 +16,8 @@
 // Modelled: matrices, viewport, scissor, window clip list, colour and colour
 // index, clear, points, lines, triangles, quadrilaterals and convex polygons
 // with flat or smooth colour, clipping to the view volume, back-face culling,
-// polygon stipples, screen boxes, character bitmaps, and the position and colour readbacks.
+// polygon stipples, screen boxes, character bitmaps, and the position, colour
+// and pixel readbacks.
 // Not modelled: lighting, fog, depth and stencil (an XS24 has no Z-buffer),
 // blending, textures, line stipples, wide and antialiased lines, pixel rectangles.
 // Their state commands are accepted and kept; primitives draw without them.
@@ -270,7 +271,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x0a0: return modifiers == 0x6800 ? 3 : 6
         case 0x034, 0x03c, 0x052, 0x053, 0x104: return 4
         case 0x02f: return 5
-        case 0x00f, 0x03b, 0x0b5: return 7
+        case 0x00f, 0x03b, 0x0ad, 0x0b5: return 7
         case 0x106: return 10
         case 0x1e5: return 15
         case 0x01f: return 33
@@ -613,6 +614,13 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x0a3:
             // Everything before this command has been drawn.
             return .completed(sharedMemoryWords: [], raisesFinishFlagThree: true)
+        case 0x0ad:
+            // Pixels to the mailbox. The program sends no 0x0a3 after it: it
+            // polls finish flag 3 at once (IRIX 5.3 interp, the pixel under
+            // the pointer), so the flag is raised here.
+            guard let readWords = readPixelRectangle(words: words, frameBuffer: frameBuffer) else { return .rejected }
+            return .completed(sharedMemoryWords: readWords.enumerated().map { (mailbox + $0.offset, $0.element) },
+                              raisesFinishFlagThree: true)
         default:
             context.keptStateWords[entry] = words.map { $0.value }
         }
@@ -721,6 +729,75 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         default:
             return (red8 | green8 << 8 | blue8 << 16, colorMask)
         }
+    }
+
+    /// What a pixel read returns for a frame buffer word in the current
+    /// visual (iris-gr2 hq2.rs ReadDecode): a colour as alpha 0xff, blue,
+    /// green and red bytes, narrower components widened; a colour index as
+    /// it is. Visuals with two buffers read the one 0x10a names, the front
+    /// one without it. Widening three, two and one bit components by
+    /// repetition and the overlay and popup values are model choices.
+    private func readPixelValue(ofFrameBufferWord word: UInt32) -> UInt32 {
+        let buffer = (UInt32(context.swapState) ^ (context.keptStateWords[0x10a]?.last ?? 0)) & 1
+        func color(_ red: UInt32, _ green: UInt32, _ blue: UInt32) -> UInt32 { 0xff00_0000 | red | green << 8 | blue << 16 }
+        switch context.visualType {
+        case 8:
+            return (word >> 24) & 0xf
+        case 11:
+            let planes = (word >> 24) & 0xf
+            return context.auxiliaryPlaneWriteMask & 0xc != 0 ? planes >> 2 : planes & 3
+        case 9:
+            return (word >> (8 * buffer)) & 0xff
+        case 10:
+            return (word >> (12 * buffer)) & 0xfff
+        case 0:
+            let pixel = (word >> (4 * buffer)) & 0xf
+            return color((pixel >> 3) * 0xff, ((pixel >> 1) & 3) * 0x55, (pixel & 1) * 0xff)
+        case 1:
+            let pixel = (word >> (8 * buffer)) & 0xff
+            let red = pixel >> 5, blue = (pixel >> 3) & 3, green = pixel & 7
+            return color(red << 5 | red << 2 | red >> 1, green << 5 | green << 2 | green >> 1, blue * 0x55)
+        case 2:
+            let pixel = (word >> (12 * buffer)) & 0xfff
+            return color((pixel & 0xf) * 0x11, ((pixel >> 4) & 0xf) * 0x11, (pixel >> 8) * 0x11)
+        default:
+            return 0xff00_0000 | word & 0x00ff_ffff
+        }
+    }
+
+    /// Command 0x0ad (HQ2.h READ_RECT): left x; bottom y, width, height,
+    /// words a row, 0, 0, window relative. The words go to the mailbox,
+    /// bottom row first. 0x0a7 says how many pixels share a word: 0 one,
+    /// 1 two, 2 four, the first in the most significant bits. IRIS GL names
+    /// one word a row whatever the width, so a row takes the words its
+    /// pixels need when that is more. The read is not clipped to the window
+    /// (interp and cedit take colours from other windows); a pixel off the
+    /// screen reads zero. Rows the shared memory has no room for are left
+    /// out. nil for an unknown packing.
+    private func readPixelRectangle(words: [ReceivedWord], frameBuffer: ExpressGraphicsFrameBuffer) -> [UInt32]? {
+        let packing = context.keptStateWords[0x0a7]?.first ?? 0
+        guard packing <= 2 else { return nil }
+        let pixelsPerWord = 1 << Int(packing), bitsPerPixel = UInt32(32) >> packing
+        let width = min(max(words[2].integer, 0), ExpressGraphicsFrameBuffer.width)
+        let namedWordsPerRow = packing == 0 ? 0 : min(max(words[4].integer, 0), ExpressGraphicsFrameBuffer.width)
+        let wordsPerRow = max(namedWordsPerRow, (width + pixelsPerWord - 1) / pixelsPerWord)
+        guard wordsPerRow > 0 else { return [] }
+        let mailboxRoom = Int(ExpressGraphics.sharedMemorySize) / 4 - Self.readbackMailboxSharedMemoryWord
+        let rowCount = min(max(words[3].integer, 0), mailboxRoom / wordsPerRow)
+        var readWords = [UInt32](repeating: 0, count: rowCount * wordsPerRow)
+        for row in 0..<rowCount {
+            let y = context.windowOriginY + words[1].integer + row
+            guard y >= 0, y < ExpressGraphicsFrameBuffer.height else { continue }
+            for column in 0..<width {
+                let x = context.windowOriginX + words[0].integer + column
+                guard x >= 0, x < ExpressGraphicsFrameBuffer.width else { continue }
+                let value = readPixelValue(ofFrameBufferWord: frameBuffer.pixelWord(x: x, y: y))
+                let keptBits = bitsPerPixel == 32 ? value : value & (1 << bitsPerPixel - 1)
+                readWords[row * wordsPerRow + column / pixelsPerWord]
+                    |= keptBits << (32 - bitsPerPixel * UInt32(column % pixelsPerWord + 1))
+            }
+        }
+        return readWords
     }
 
     private func drawRun(y: Int, fromX: Int, toX: Int, red: Float, green: Float, blue: Float,
