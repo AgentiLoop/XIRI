@@ -1,152 +1,98 @@
 # XIRI
 
-An SGI IRIS Indigo (IP20, R4000) emulator for macOS, written from scratch in Swift.
+**An SGI IRIS Indigo emulator for macOS, written in Swift.**
 
-## What is emulated
+XIRI recreates the IP20 workstation with a MIPS R4000 processor, file-backed SCSI storage, keyboard and mouse input, and a native Mac display window. Explore the Indigo's graphics environment with LG1 Entry graphics or the experimental 24-bit XS24/GR2 implementation.
 
-| Part | File | State |
-|---|---|---|
-| MIPS R4000 CPU: MIPS III integer set, 64-bit registers, CP0, 48-entry TLB, exceptions, Count/Compare timer | `MIPSProcessor.swift`, `MIPSInstructionExecution.swift` | complete for 32-bit kernels |
-| R4000 FPU (CP1), FR=0 and FR=1 register files | `MIPSFloatingPointUnit.swift` | arithmetic, conversions, compares; no FP exceptions |
-| Physical map, bus errors on unclaimed loads | `PhysicalAddressSpace.swift` | done |
-| MC memory controller (0x1fa00000) | `MemoryController.swift` | id, control, memory config, error latch, RPSS counter |
-| INT2 interrupt controller + 8254 timer (0x1fb801c0) | `InterruptControllerAndIntervalTimer.swift` | done |
-| HPC1.5 (0x1fb80000) | `HighPerformancePeripheralController.swift` | id/revision, aux register, serial EEPROM, DMA register storage |
-| Two Z85C30 SCCs: serial ports and keyboard/mouse | `SerialCommunicationsController.swift` | polled and interrupt-driven I/O |
-| DP8573A clock (0x1fb80e00) | `RealTimeClock.swift` | host time, NVRAM |
-| ARCS firmware (built-in replacement for the boot PROM) | `AdvancedRISCComputingFirmware.swift` | SPB, component tree, memory map, environment, console |
-| ELF32 / ECOFF loader | `ExecutableImageLoader.swift` | done |
-| WD33C93A SCSI controller + HPC SCSI DMA | `WesternDigitalSCSIController.swift` | phase-by-phase and select-and-transfer, PIO and DMA |
-| SCSI disk and CD-ROM targets on image files | `SCSIStorageDevice.swift` | SCSI-2 command set, 512/2048-byte CD blocks |
-| LG1 Entry graphics: REX raster engine, VC1 video controller, Bt479 colour map | `LightEntryGraphics*.swift` | see [Graphics](#graphics) |
-| MC graphics DMA (pixel rectangles between user memory and the REX) | `MemoryController.swift` | host to graphics and back, DMA TLB, page faults |
-| Vertical retrace interrupt (INT2 local 1 bit 7) | `InterruptControllerAndIntervalTimer.swift` | 60 Hz while the VC1 runs |
+[Website](https://xiri.xcf.ai) · [Source](https://github.com/AgentiLoop/XIRI) · [Issues](https://github.com/AgentiLoop/XIRI/issues) · [MIT license](LICENSE)
 
-Not yet emulated: Seeq 8003 Ethernet, Hollywood audio and the GR2 (Express) graphics
-board. The built-in firmware boots kernels straight from the host file system; booting
-from disk or CD (IRIX `sash`) needs a real IP20 PROM image (`--prom`).
+> **Early development.** XIRI is not a complete hardware implementation or a conformant OpenGL implementation. Selected IRIX 5.3 applications and depth-24 rendering probes have been exercised; that is not a guarantee that every application works. Supply your own firmware and operating-system images.
 
 ## Build and test
 
+Requires macOS 13 or later and a Swift 6 toolchain. The package provides the `XIRI` library and the `xiri` executable ([Package.swift](Package.swift)).
+
 ```sh
+git clone https://github.com/AgentiLoop/XIRI.git
+cd XIRI
 swift build -c release
-swift test
+swift test -c release
 ```
 
-## Run
+The publication check passed **229 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
 
-Serial port 1 (the console) is attached to the terminal. Press Ctrl-] to quit.
+## Run in a visible window
+
+Use your own IP20 PROM, installed IRIX disk image and a separate NVRAM file. Replace the example paths:
 
 ```sh
-# NetBSD/sgimips 9.3 installer kernel (BSD licensed, public download):
-curl -LO https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-9.3/sgimips/binary/kernel/netbsd-INSTALL32_IP2x.gz
-gunzip netbsd-INSTALL32_IP2x.gz
-.build/release/xiri --kernel netbsd-INSTALL32_IP2x
+.build/release/xiri \
+  --prom /path/to/ip20prom.bin \
+  --nvram /path/to/nvram.bin \
+  --disk /path/to/irix.img \
+  --video --window
 ```
 
-This boots to the `sysinst` installer menu (about 3 billion emulated instructions,
-around 20 seconds on an Apple silicon Mac). Add `--disk disk.img` (created with
-`mkfile -n 1g disk.img`) and the kernel finds `sd0` on the WD33C93 bus; `--cdrom
-image.iso` attaches a CD-ROM at SCSI ID 4.
+**`--window` is required to open a Mac window.** `--video` selects the guest graphics console; by itself it remains headless. Click inside the window to capture the mouse; Escape releases it. Add `--full-speed` to remove the windowed execution speed limit.
 
-`--when '<console text>=<keys>'` types keys once the console has printed some text, for
-unattended runs; `\n` stands for Return.
-
-### Real boot PROM
-
-A real IP20 boot PROM image runs its power-on diagnostics and reaches the System
-Maintenance Menu on serial port 1:
+For the experimental XS24 board, use an IRIX installation configured for that board:
 
 ```sh
-.build/release/xiri --prom indigo_r4400/ip20prom.070-8116-005.bin --nvram images/nvram.bin --disk disk.img
+.build/release/xiri \
+  --prom /path/to/ip20prom.bin \
+  --nvram /path/to/xs24-nvram.bin \
+  --disk /path/to/xs24-irix.img \
+  --xs24 --video --window
 ```
 
-Dumps with byte-reversed 32-bit words are detected and corrected. `--nvram` keeps the
-PROM's settings (93CS56 EEPROM) between runs. PROM images are not part of this repository.
-Options: `--memory <MB>`, `--arg <text>`, `--env NAME=VALUE`, `--instructions <n>`,
-`--input <text>`, `--trace-bus`, `--trace-firmware`. See `xiri --help`.
+Back up disk and NVRAM images first. Use separate copies for separate running instances: do not attach the same writable disk to two emulators. Installation and filesystem formatting modify the selected guest image.
 
-`--nvram` preserves existing EEPROM bytes, including the Ethernet identity.
-New EEPROMs start with the emulated identity `08:00:69:12:34:56` at bytes
-250–255; loaded images are not silently repaired. An older image with an
-invalid identity can leave the PROM's `eaddr` environment variable absent.
-In the tested IRIX 5.3 CD boot this caused a null-pointer exception at
-`0x88006634`. Back up old NVRAM before repairing its identity. This removes
-that boot blocker; a complete IRIX installation is not yet verified.
+For a directly loaded kernel, use `--kernel /path/to/kernel` instead of a PROM. Run `.build/release/xiri --help` for all options. The CLI's older XS24 warning still says GL programs do not draw; the experimental coverage and limitations below are more specific.
 
-### Verified IRIX 5.3 installer checkpoint
+## Graphics status
 
-On December 20, 2026, the real IP20 PROM and the local IRIX 5.3 CD image
-reached the graphical miniroot setup prompt. At 12 billion instructions,
-PC `0x8801daec` was an input wait, not evidence of a hung boot: typing `yes`
-advanced to the filesystem confirmation prompt. On a copy of the test disk,
-confirming `y` created an EFS filesystem, mounted it at `/root`, and reached
-the **Inst Main Menu** and `Inst>` prompt by 24 billion instructions.
-Screenshot text was checked using macOS Vision OCR.
+### LG1 Entry graphics
 
-The test used the existing labeled disk and repaired NVRAM, with keyboard
-input scheduled at 2600 million instructions (space), 3200 (`2`), 4000 and
-5000 (Return), 12000 (`yes` and Return), and 13000 (`y` and Return).
-These timings are specific to that setup; inspect the prompts before sending
-filesystem-creation responses. They were also taken before the MC's DMA engine
-was emulated: the PROM then waited out a DMA time-out on every start, so
-everything now happens several billion instructions earlier. Formatting destroys the selected guest partition;
-use a disposable copy of the disk image.
+The LG1 implementation includes the REX raster engine, VC1 display controller, color mapping and graphics DMA. The project has exercised the IRIX graphical desktop, X clients and selected IRIS GL programs. It is not validated against every behavior of a physical Indigo.
 
-`--dump-state` reports CPU registers, active TLB entries, interrupt masks and
-timer configuration at shutdown. Combine it with `--screenshot` to distinguish
-an idle kernel waiting for input from a boot failure.
+### Experimental XS24 / GR2
 
-A full installation and installed-system boot remain unverified. The CPU-speed
-warning persists, and the guest clock showed a 1920 date during this test.
+The current model interprets graphics commands in Swift; downloaded HQ2/GE microcode is stored, **not executed**. Coverage includes window clipping, matrices, basic geometry, fragments, glyphs, pixel DMA and completion-latch regression tests.
 
-## Graphics
+Retained validation reports describe:
 
-The Entry board (gfxinfo: "LG1MC", P1 LG1 board, REX revision B, VC1 revision B, 16 inch
-monitor) is emulated at the register level. An installed IRIX 5.3 shows its graphical
-login after about 3 billion instructions (30 seconds at real speed); the Indigo Magic
-desktop (4Dwm, toolchest, icon catalog) runs, as do X clients (xwsh, xclock, xlogo) and
-IRIS GL programs (gr_osview, ipaste, scrsave, the bongo demo). These were checked on
-screenshots by reading back text and colours, not against a real Indigo.
+- [System Tour main-menu rendering](Tests/XS24Probe/SYSTEM_TOUR.md), including the original strict OCR failure and its separate follow-up.
+- [Depth-24 context capabilities](Tests/XS24Probe/CONTEXT_CAPABILITIES.md) and [renderer identity](Tests/XS24Probe/RENDERER_IDENTITY.md).
+- [Occlusion](Tests/XS24Probe/OCCLUSION.md) and [screen-door transparency](Tests/XS24Probe/TRANSPARENCY.md), not blended-alpha validation.
+- [Nine ordered, gated animation states after guest glFinish return](Tests/XS24Probe/FINISH_ANIMATION.md), not continuous-animation or independent completion proof.
+- [Buttonfly animation observations](Tests/XS24Probe/BUTTONFLY_ANIMATION.md).
 
-```sh
-.build/release/xiri --prom ip20prom.bin --nvram nvram.bin --disk irix.img --video --window
-```
+**Still unverified:** continuous 24-bit animation correctness, complete guest completion semantics, double-buffered OpenGL, blended transparency, comprehensive input/navigation and full OpenGL conformance. The `trace_finish.py` diagnostic is work in progress: its host self-test passes, but its new guest trace has not been completed.
 
-`--video` makes the PROM use the graphics console; `--window` opens the screen in a
-window, captures the mouse on click (Escape releases it) and paces the machine to a
-real 100 MHz Indigo (`--full-speed` lifts that).
+See [XS24.md](XS24.md) for the development record. Reports describe specific test setups and may reference local temporary evidence that is not bundled with this repository.
 
-What the REX model covers, and where each piece of behaviour comes from, is written at
-the top of `LightEntryGraphicsDrawing.swift`. In short: spans, blocks, single pixels and
-lines; z pattern and line stipple; host pixel writes and reads by programmed I/O and by
-DMA; screen copies; the sixteen logic operations, plane masks, pixel/overlay/clip-ID
-planes, screen masks; the xstate register the X server packs a graphics context into;
-shaded, dithered RGB and colour-index spans and double buffering for IRIS GL. The VC1
-side covers the display-ID tables (colour map bank and four-bit modes per screen
-region), the overlay planes and the hardware cursor.
+## Debugging and automation
 
-Not modelled: antialiased lines and points (REX opcodes 4-6), the special and
-cross-hair cursor modes, the video option board, LG2 boards and dual-head. The dither
-matrix is a standard 4 x 4 ordered dither, not taken from hardware.
+Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful options include:
 
-Headless runs can be scripted and inspected:
+| Option | Purpose |
+|---|---|
+| `--cdrom /path/to/install.iso` | Attach a guest install CD image |
+| `--memory 64` | Set main memory in MB |
+| `--dump-state` | Print processor and device state on exit |
+| `--instructions N` | Stop after a bounded instruction count |
+| `--screenshot /absolute/path/image.png` | Save the display on exit |
+| `--control /path/to/control.txt` | Consume appended control commands |
+| `--trace-bus` | Report unclaimed bus accesses |
 
-```sh
-xiri ... --video --keyboard-at '28000=guest\n' --screenshot-at 40000=desktop.png
-xiri ... --video --control control.txt      # then append lines to control.txt:
-#   mouse <dx> <dy> [lmr]   wait <millions>   type <text>   serial <text>
-#   shot <file.png>         trace on|off      faults on|off   commands   quit
-```
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
-`XIRI_TRACE_LG1=1` (or `trace on`) logs every graphics register access to standard
-error; `--dump-state` and `commands` list the REX commands the guest executed.
+## License and guest software
 
-## Time base
+XIRI is **MIT licensed**; see [LICENSE](LICENSE) and the provenance notes in [NOTICE](NOTICE). The license covers this project's code and documentation, not SGI firmware, IRIX, third-party applications, or their trademarks. ROMs, installed operating systems, disk images and vendor libraries are not included. Use only images you have the right to use.
 
-One emulated microsecond is 100 instructions (a 100 MHz R4000; Count ticks every
-second instruction, the 8254 master clock is 1 MHz).
+XIRI is an independent project and is not affiliated with Silicon Graphics.
 
-## Licence
+## Sister projects
 
-MIT. See `NOTICE` for the documentation each part was written from.
+[BeigeBox](https://bb.xcf.ai) · [MacXT](https://macxt.xcf.ai) · [MacMiga](https://macmiga.xcf.ai) · [Macxine](https://macxine.xcf.ai) · [HFSit](https://hfsit.xcf.ai)
