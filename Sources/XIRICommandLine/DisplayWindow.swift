@@ -4,8 +4,30 @@
 import AppKit
 import XIRI
 
+private final class MetalScreenImageSource: IndigoScreenImageSource {
+    let graphics: ExpressGraphics
+    let renderer: ExpressGraphicsMetalScanout
+    init(graphics: ExpressGraphics, renderer: ExpressGraphicsMetalScanout) {
+        self.graphics = graphics
+        self.renderer = renderer
+    }
+    var screenPixelWidth: Int { graphics.screenPixelWidth }
+    var screenPixelHeight: Int { graphics.screenPixelHeight }
+    var frameBufferGeneration: UInt64 { graphics.frameBufferGeneration }
+    func renderTrueColorPixels() -> [UInt32] {
+        renderer.render(graphics) ?? graphics.renderTrueColorPixels()
+    }
+}
+
 final class IndigoScreenView: NSView {
     let machine: IndigoMachine
+    private lazy var displaySource: IndigoScreenImageSource = {
+        if let graphics = machine.screenImageSource as? ExpressGraphics,
+           let renderer = ExpressGraphicsMetalScanout() {
+            return MetalScreenImageSource(graphics: graphics, renderer: renderer)
+        }
+        return machine.screenImageSource
+    }()
     var lastDrawnGeneration: UInt64 = .max
 
     init(machine: IndigoMachine) {
@@ -105,7 +127,7 @@ final class IndigoScreenView: NSView {
         let generation = machine.screenImageSource.frameBufferGeneration
         guard generation != lastDrawnGeneration else { return }
         lastDrawnGeneration = generation
-        layer?.contents = ScreenshotWriter.makeImage(machine.screenImageSource)
+        layer?.contents = ScreenshotWriter.makeImage(displaySource)
     }
 
     override func keyDown(with event: NSEvent) {
