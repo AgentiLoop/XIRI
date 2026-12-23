@@ -38,6 +38,12 @@ public final class SiliconGraphicsKeyboard {
         serialChannel.enqueueHostInput(bytes)
     }
 
+    /// Whether the guest has taken every key so far.
+    public var isIdle: Bool {
+        serialChannel.hostInputLock.lock(); defer { serialChannel.hostInputLock.unlock() }
+        return serialChannel.hostInputQueue.isEmpty
+    }
+
     /// Types one ASCII character, using Shift or Control as needed. Returns false if unmappable.
     @discardableResult
     public func typeCharacter(_ character: UInt8) -> Bool {

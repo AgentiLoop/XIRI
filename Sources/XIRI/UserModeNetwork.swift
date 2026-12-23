@@ -38,6 +38,9 @@ public struct IPv4Address: Hashable, CustomStringConvertible {
 public final class UserModeNetwork: EthernetLink {
     public static let gateway = IPv4Address(10, 0, 2, 2), nameServer = IPv4Address(10, 0, 2, 3)
     public static let defaultGuest = IPv4Address(10, 0, 2, 15)
+    /// What every new IRIS is called until somebody sets up its network. IRIX
+    /// does not talk to others then.
+    private static let factoryAddress = IPv4Address(192, 0, 2, 1)
     static let hardwareAddress: [UInt8] = [0x52, 0x55, 10, 0, 2, 2]
     private static let loopback = IPv4Address(127, 0, 0, 1)
     static let largestSegment = 1460
@@ -253,9 +256,10 @@ public final class UserModeNetwork: EthernetLink {
         guard request.count >= 28, request.starts(with: [0, 1, 8, 0, 6, 4, 0, 1]) else { return }
         let sender = IPv4Address(Self.word(request, 14)), target = IPv4Address(Self.word(request, 24))
         // Asking for its own address, the guest looks for a double.
-        guard target != sender, sender.value != 0 else { return }
+        guard sender.value != 0, target != sender || sender != Self.factoryAddress else { return }
         guestHardwareAddress = source
         guestAddress = sender
+        guard target != sender else { return }
         sendFrame(type: 0x0806, [0, 1, 8, 0, 6, 4, 0, 2] + Self.hardwareAddress + Self.bytes(target.value)
             + Array(request[8..<14]) + Self.bytes(sender.value))
     }
@@ -448,6 +452,22 @@ public final class UserModeNetwork: EthernetLink {
                 return
             }
             close(near)
+        }
+        wake()
+        return far
+    }
+
+    /// A connection from the router to a port of the guest, for a part of
+    /// XIRI. It ends if the guest refuses it or does not answer in time; nil
+    /// before the guest has been heard. From any thread.
+    public func connectToGuest(port: UInt16) -> Int32? {
+        guard let (near, far) = Self.socketPair() else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard !hasStopped else { close(near); close(far); return nil }
+        requests.append { [self] in
+            // An answer that came late would make the factory address stay.
+            guard guestHardwareAddress != [UInt8](repeating: 0xff, count: 6), guestAddress != Self.factoryAddress else { close(near); return }
+            openToGuest(Connection(key: unusedKey(guestPort: port, address: Self.gateway), descriptor: near, opensToGuest: true))
         }
         wake()
         return far

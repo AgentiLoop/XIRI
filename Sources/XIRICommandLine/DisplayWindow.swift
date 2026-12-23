@@ -53,7 +53,7 @@ struct WindowCopyPresentationGate {
     }
 }
 
-final class IndigoScreenView: NSView {
+final class IndigoScreenView: NSView, NSMenuItemValidation {
     let machine: IndigoMachine
     private lazy var displaySource: IndigoScreenImageSource = {
         if let graphics = machine.screenImageSource as? ExpressGraphics,
@@ -203,7 +203,33 @@ final class IndigoScreenView: NSView {
         CATransaction.commit()
     }
 
+    // MARK: Copy and paste. ⌘ is not a key of the guest's.
+
+    @objc func copy(_ sender: Any?) {
+        ClipboardSharing.copyMarkedText { [weak self] problem in
+            guard let window = self?.window else { return }
+            self?.releaseMouseCapture()
+            let alert = NSAlert()
+            alert.messageText = "Nothing was copied."
+            alert.informativeText = problem
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    @objc func paste(_ sender: Any?) {
+        if let text = ClipboardSharing.pasteboard.string(forType: .string) { PastedText.add(text) }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)): return ClipboardSharing.isPossible
+        case #selector(paste(_:)): return ClipboardSharing.pasteboard.availableType(from: [.string]) != nil
+        default: return true
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, PastedText.cancel() { return }
         if event.keyCode == 53, isMouseCaptured {
             releaseMouseCapture()
             return
@@ -265,12 +291,18 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
         for (title, action) in [("Save State…", #selector(chooseSave)), ("Restore State…", #selector(chooseRestore)), ("Save State and Quit…", #selector(chooseSaveAndQuit))] {
             machineMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
+        // Neither can reach the guest.
+        UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
+        // Without a target: the text fields of a panel want them too.
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Copy", action: #selector(IndigoScreenView.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(IndigoScreenView.paste(_:)), keyEquivalent: "v")
         let discMenu = NSMenu(title: "CD-ROM")
         discMenu.addItem(withTitle: "Insert Disc Image…", action: #selector(chooseDisc), keyEquivalent: "").target = self
         ejectItem.target = self
         discMenu.addItem(ejectItem)
         let mainMenu = NSMenu()
-        for menu in [applicationMenu, machineMenu, discMenu] {
+        for menu in [applicationMenu, editMenu, machineMenu, discMenu] {
             let item = NSMenuItem()
             item.submenu = menu
             mainMenu.addItem(item)
@@ -378,7 +410,10 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
 
     func windowDidResignKey(_ notification: Notification) {
         screenView.releaseMouseCapture()
+        ClipboardSharing.windowWasLeft()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { ClipboardSharing.windowWasEntered() }
 
     func windowWillClose(_ notification: Notification) {
         screenView.releaseMouseCapture()

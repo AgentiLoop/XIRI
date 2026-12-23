@@ -41,6 +41,9 @@ usage: xiri [options]
                          (sound input),
                          digital-in <sound file>|loopback|off,
                          digital-out <file.wav>|off,
+                         paste <file> (type its text on the SGI keyboard),
+                         offer <file> (its text is what IRIX's programs paste next),
+                         copy <file> (save the text marked in IRIX there); the last two need the network,
                          save <folder> (the machine as it is now, for --resume), restore <folder>,
                          insert <image or folder> (put a disc in the CD-ROM drive), eject,
                          eject force (even if the guest has locked the drive),
@@ -69,6 +72,8 @@ usage: xiri [options]
   --share <folder>[:ro]  share a folder of this Mac with the guest, :ro to read only. In IRIX, as root:
                          mkdir /mac; mount -o private,actimeo=1 10.0.2.2:/mac /mac
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
+  --no-clipboard         with --window, keep the Mac's clipboard and IRIX's apart. Otherwise text copied on one side
+                         can be pasted on the other, once the guest has a network address
   --no-graphics          remove the Entry graphics board, as in SGI's Indigo server; the console is then on
                          serial port 1, this terminal
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
@@ -111,6 +116,9 @@ var hasNetwork = true
 var networkBootPath: String?
 var disklessImagePath: String?, disklessChangesPath: String?
 var sharedFolder: String?, sharesReadOnly = false
+/// Joins the desktop of the guest when text is to be shared.
+var guestClipboard: GuestClipboard?
+var sharesClipboard = true
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
@@ -223,6 +231,7 @@ while !commandLineArguments.isEmpty {
             FileHandle.standardError.write("xiri: --forward expects <port>:<guest port>\n".data(using: .utf8)!); exit(2)
         }
         networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
+    case "--no-clipboard": sharesClipboard = false
     case "--no-sound": playsSound = false
     case "--audio-input": soundInputName = nextValue()
     case "--digital-input": digitalInputName = nextValue()
@@ -372,6 +381,7 @@ if hasNetwork {
         exit(1)
     }
     machine.ethernetController.link = network
+    guestClipboard = GuestClipboard { network.connectToGuest(port: $0) }
 }
 if showsWindow && playsSound {
     soundOutput = SoundOutput()
@@ -647,6 +657,18 @@ func runControlCommands() {
         case "digital-in": connectDigitalInput(argument)
         case "digital-out": connectDigitalOutput(argument)
         case "listen": connectSoundInput(argument)
+        case "paste", "offer":
+            guard let text = try? String(contentsOfFile: argument, encoding: .utf8) else {
+                FileHandle.standardError.write("xiri: could not read \(argument)\n".data(using: .utf8)!)
+                continue
+            }
+            if command == "paste" { PastedText.add(text) } else { guestClipboard?.offer { text } }
+        case "copy":
+            guestClipboard?.fetch(.marked) { result in
+                do { try result.get().write(toFile: argument, atomically: true, encoding: .utf8) } catch {
+                    FileHandle.standardError.write("xiri: copy: \(error.localizedDescription)\r\n".data(using: .utf8)!)
+                }
+            }
         case "save": saveMachine(to: argument)
         case "restore": restoreMachine(from: argument)
         case "insert", "eject":
@@ -679,6 +701,7 @@ func runEmulationAndReport() {
         let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
         let stillRunning = machine.run(instructionCount: chunk)
         EmulationThread.runWaitingWork()
+        PastedText.type(on: machine.keyboard)
         if controlFilePath != nil {
             if (executedSoFar / chunk) % 20 == 0 { readControlFile() }
             runControlCommands()

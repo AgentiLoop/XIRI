@@ -193,6 +193,19 @@ The kernel of IRIX 5.3 has the client side built in; the NFS product is not need
 
 Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
 
+## Copy and paste
+
+Text goes both ways between the Mac and the IRIX desktop, with nothing to install in IRIX.
+
+- **⌘C** (*Edit > Copy*) copies the text marked in IRIX to the Mac.
+- **⌘V** types the Mac's text on the SGI keyboard, wherever the guest reads keys: the login panel, a text console, the boot PROM. It needs no network. Accents and other characters an SGI keyboard lacks become plain letters. Escape stops a long text.
+- **In IRIX, paste the Mac's text** with the middle mouse button (`xwsh`, `xterm`) or a program's own *Paste* command. Accents arrive as they are; IRIX of this time has the Latin-1 characters.
+- Text copied to the X clipboard in IRIX is on the Mac's clipboard as soon as you switch to another Mac program. SGI's `xwsh` and `jot` do not use that clipboard, only marked text, so take ⌘C for them.
+
+All but ⌘V needs a [network address](#network) in IRIX and a user who has logged in: XIRI joins the desktop as an X program, which IRIX 5.3 allows from any computer after a login (`xhost +`). After `xhost -` it no longer can.
+
+The Mac's text is only offered when you enter XIRI's window, and read when a program in IRIX pastes it. Text a password manager marks as secret is not offered; ⌘V still types it. `--no-clipboard` keeps the two sides apart. Without a window, the control file has `copy <file>`, `offer <file>` and `paste <file>`. Pictures and files do not go across; use [`--share`](#sharing-a-folder-of-the-mac) for files.
+
 ## Saving and resuming
 
 A running machine can be put away and go on later exactly where it was, in the middle of whatever it is doing. *Save State…* in the Machine menu keeps it in a folder, `name.xiristate`; *Save State and Quit…* also ends XIRI. To go on:
@@ -252,7 +265,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `save`, `restore`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `copy`, `offer`, `paste`, `save`, `restore`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 

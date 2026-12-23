@@ -265,6 +265,29 @@ final class UserModeNetworkTests: XCTestCase {
 
     /// Writing to a connection that was reset before it was accepted raises
     /// SIGPIPE, which would end this program.
+    func testAPartOfXIRICanConnectToTheGuest() throws {
+        let early = try XCTUnwrap(network.connectToGuest(port: 6000))
+        descriptors.append(early)
+        var byte: UInt8 = 0
+        XCTAssertEqual(read(early, &byte, 1), 0, "nobody has been heard yet")
+        // One with the factory address is left alone.
+        let factory: [UInt8] = [192, 0, 2, 1], question: [UInt8] = [8, 6, 0, 1, 8, 0, 6, 4, 0, 1]
+        network.sendFrame([UInt8](repeating: 0xff, count: 6) + guestHardware + question + guestHardware + factory + [0, 0, 0, 0, 0, 0] + factory)
+        let unwanted = try XCTUnwrap(network.connectToGuest(port: 6000))
+        descriptors.append(unwanted)
+        XCTAssertEqual(read(unwanted, &byte, 1), 0)
+        XCTAssertNil(nextPacket(6, within: 0.3))
+        // A guest that only looks for a double of its address is known, too.
+        network.sendFrame([UInt8](repeating: 0xff, count: 6) + guestHardware + [8, 6, 0, 1, 8, 0, 6, 4, 0, 1] + guestHardware + guest
+            + [0, 0, 0, 0, 0, 0] + guest)
+        let descriptor = try XCTUnwrap(network.connectToGuest(port: 6000))
+        descriptors.append(descriptor)
+        let opening = try XCTUnwrap(nextPacket(6))
+        XCTAssertEqual(opening.source, gateway)
+        XCTAssertEqual(number(opening.payload, 2, 2), 6000)
+        XCTAssertEqual(opening.payload[13], 2)
+    }
+
     func testAForwardedConnectionResetAtOnceDoesNoHarm() throws {
         let probe = hostSocket(SOCK_STREAM)
         close(probe.descriptor)
