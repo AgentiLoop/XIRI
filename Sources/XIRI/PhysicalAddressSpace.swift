@@ -55,6 +55,8 @@ public final class PhysicalAddressSpace {
     /// Called whenever an access faults, so the memory controller can latch
     /// the failing address into its CPU error registers.
     public var busFaultObserver: ((PhysicalBusFault) -> Void)?
+    /// Main memory or the PROM has moved.
+    var memoryLayoutChangedHandler: (() -> Void)?
     /// Records unclaimed accesses for bring-up diagnostics.
     public var logsUnclaimedAccesses = false
 
@@ -77,6 +79,7 @@ public final class PhysicalAddressSpace {
     }
 
     public func installBootPROMImage(_ image: [UInt8]) {
+        defer { memoryLayoutChangedHandler?() }
         bootPROMBytes.deallocate()
         bootPROMSizeInBytes = UInt32(max(image.count, 4))
         bootPROMBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: Int(bootPROMSizeInBytes))
@@ -129,6 +132,7 @@ public final class PhysicalAddressSpace {
     /// upper address lines of smaller SIMMs are not connected; the boot PROM
     /// sizes memory by detecting that wrap. Unmapped addresses bus-error.
     public func configureMemoryBanks(descriptors: [UInt16]) {
+        defer { memoryLayoutChangedHandler?() }
         for megabyteIndex in 0..<bankDecodeTable.count { bankDecodeTable[megabyteIndex] = -1 }
         let installedMegabytesPerBank = Int(installedBankSizeInBytes >> 20)
         for (bankIndex, descriptor) in descriptors.enumerated().reversed() where bankIndex < PhysicalAddressSpace.memoryBankCount {

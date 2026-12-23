@@ -523,6 +523,7 @@ extension MIPSProcessor {
     func readIndexedTranslationEntry() {
         let entry = translationEntries[Int(cp0Index & 0x3f) % MIPSProcessor.translationEntryCount]
         cp0PageMask = entry.pageMask
+        if (entry.virtualPageNumberPairAndAddressSpace ^ cp0EntryHigh) & 0xff != 0 { flushTranslationCache() }
         cp0EntryHigh = entry.virtualPageNumberPairAndAddressSpace
         let globalBit: UInt64 = entry.isGlobal ? 1 : 0
         cp0EntryLow0 = (entry.evenPageEntryLow & ~1) | globalBit
@@ -536,8 +537,10 @@ extension MIPSProcessor {
         entry.evenPageEntryLow = cp0EntryLow0
         entry.oddPageEntryLow = cp0EntryLow1
         entry.isGlobal = (cp0EntryLow0 & cp0EntryLow1 & 1) != 0
+        // Any page that the old or the new entry covers may now lie elsewhere.
+        forgetPages(of: translationEntries[index % MIPSProcessor.translationEntryCount])
         translationEntries[index % MIPSProcessor.translationEntryCount] = entry
-        flushTranslationCache()
+        forgetPages(of: entry)
     }
 
     func probeTranslationEntries() {

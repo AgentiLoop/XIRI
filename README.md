@@ -19,6 +19,8 @@ swift build -c release
 swift test -c release
 ```
 
+The processor runs common instructions in a fast loop and leaves the rest to a slower, exact one. `Tests/ProcessorComparison` runs a whole machine both ways and compares registers, TLB and memory; its first lines say how to build it.
+
 The publication check passed **229 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
 
 ## The Mac app

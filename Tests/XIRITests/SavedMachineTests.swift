@@ -54,11 +54,11 @@ final class SavedMachineTests: XCTestCase {
         let graphics = machine.expressGraphics!
         let devices: [(Any, String, Set<String>)] = [
             (machine.processor, "processor", ["physicalAddressSpace", "floatingPointImplementationRevision", "firmwareServiceCallHandler",
-                "translationCacheVirtualPageTags", "translationCachePhysicalPageBases", "translationCacheWritableFlags",
+                "translationCacheVirtualPageTags", "translationCachePhysicalPageBases", "translationCacheWritableFlags", "hostPages", "idleLoop", "executesExactly",
                 "translationEntries", "recordsInstructionHistory", "instructionHistory", "instructionHistoryNext", "exceptionObserver"]),
             (machine.processor.translationEntries[0], "processor.translationEntries0", []),
             (machine.physicalAddressSpace, "memory", ["mainMemorySizeInBytes", "bootPROMBytes", "bootPROMSizeInBytes", "deviceWindows",
-                "busFaultObserver", "logsUnclaimedAccesses"]),
+                "busFaultObserver", "memoryLayoutChangedHandler", "logsUnclaimedAccesses"]),
             (machine.memoryController, "memoryController", ["mainMemorySizeInBytes", "physicalWordReader", "physicalWordWriter",
                 "graphicsDMAWordWriter", "physicalByteReader", "physicalByteWriter", "physicalMemoryWriter", "graphicsDMAInterruptLineSetter",
                 "memoryBankConfigurationHandler", "tracesRegisterAccess"]),
@@ -71,7 +71,7 @@ final class SavedMachineTests: XCTestCase {
             (machine.serialPortsController, "serialPorts", ["channelA", "channelB", "interruptLineSetter"]),
             (machine.serialPortsController.channelA, "serialPorts.channelA", ["channelName", "hostInputLock", "receiveCharacterInterval",
                 "carrierDetectProvider", "transmittedByteHandler"]),
-            (machine.realTimeClock, "realTimeClock", []),
+            (machine.realTimeClock, "realTimeClock", ["hostClock"]),
             (machine.keyboard, "keyboard", ["serialChannel"]),
             // Made again by powerOn, but for the variables.
             (machine.firmware, "firmware", ["physicalAddressSpace", "components", "memoryDescriptors", "systemIdentifierAddress", "timeFieldsAddress",

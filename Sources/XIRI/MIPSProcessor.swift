@@ -106,7 +106,7 @@ public final class MIPSProcessor {
     /// as its service-call instruction. Returns true when it handled the call.
     public var firmwareServiceCallHandler: ((MIPSProcessor, UInt32) -> Bool)?
     /// Total executed instructions; the machine's emulated time base.
-    public private(set) var executedInstructionCount: UInt64 = 0
+    public internal(set) var executedInstructionCount: UInt64 = 0
     var countRegisterHalfCycleToggle = false
 
     // Translation cache: direct-mapped, keyed by virtual page, flushed on TLB writes.
@@ -114,6 +114,11 @@ public final class MIPSProcessor {
     var translationCacheVirtualPageTags: UnsafeMutablePointer<UInt32>
     var translationCachePhysicalPageBases: UnsafeMutablePointer<UInt32>
     var translationCacheWritableFlags: UnsafeMutablePointer<Bool>
+    /// The same for the fast loop (MIPSFastExecution.swift), with addresses of the host.
+    let hostPages: UnsafeMutablePointer<HostPage>
+    var idleLoop = IdleLoopDetector()
+    /// Leaves out the fast loop, to compare it with.
+    public var executesExactly = false
 
     public init(physicalAddressSpace: PhysicalAddressSpace) {
         self.physicalAddressSpace = physicalAddressSpace
@@ -127,6 +132,8 @@ public final class MIPSProcessor {
         translationCachePhysicalPageBases.initialize(repeating: 0, count: MIPSProcessor.translationCacheSlotCount)
         translationCacheWritableFlags = .allocate(capacity: MIPSProcessor.translationCacheSlotCount)
         translationCacheWritableFlags.initialize(repeating: false, count: MIPSProcessor.translationCacheSlotCount)
+        hostPages = .allocate(capacity: MIPSProcessor.hostPageCount)
+        hostPages.initialize(repeating: HostPage(), count: MIPSProcessor.hostPageCount)
         // Config: K0 cacheable noncoherent, 16-byte lines, 8 KB I and D caches,
         // big-endian, system clock ratio 2.
         let kseg0Coherency: UInt32 = 3
@@ -137,6 +144,8 @@ public final class MIPSProcessor {
         // lines (SB = 3, SC = 0). IRIX for IP20 relies on finding it.
         let secondaryLineSize128: UInt32 = 3 << 22
         cp0Configuration = kseg0Coherency | dataCacheSizeCode | instructionCacheSizeCode | bigEndianFlag | secondaryLineSize128
+        // Not weak: that would slow down every use of the processor. Its deinit ends this.
+        physicalAddressSpace.memoryLayoutChangedHandler = { [unowned(unsafe) self] in flushTranslationCache() }
     }
 
     deinit {
@@ -145,6 +154,8 @@ public final class MIPSProcessor {
         translationCacheVirtualPageTags.deallocate()
         translationCachePhysicalPageBases.deallocate()
         translationCacheWritableFlags.deallocate()
+        hostPages.deallocate()
+        physicalAddressSpace.memoryLayoutChangedHandler = nil
     }
 
     public func resetProcessor() {
@@ -196,15 +207,6 @@ public final class MIPSProcessor {
 
     // MARK: Execution loop
 
-    public func executeInstructions(_ instructionBudget: Int) {
-        var remainingInstructions = instructionBudget
-        while remainingInstructions > 0 {
-            remainingInstructions -= 1
-            executeSingleInstruction()
-        }
-    }
-
-    @inline(__always)
     func executeSingleInstruction() {
         executedInstructionCount &+= 1
         countRegisterHalfCycleToggle.toggle()
@@ -292,6 +294,7 @@ public final class MIPSProcessor {
 
     func flushTranslationCache() {
         translationCacheVirtualPageTags.update(repeating: 0, count: MIPSProcessor.translationCacheSlotCount)
+        flushHostPages()
     }
 
     /// Translates a virtual address to a physical one, raising the exceptions

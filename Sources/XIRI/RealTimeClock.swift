@@ -13,6 +13,8 @@ public final class RealTimeClock: MemoryMappedDevice {
     var batteryBackedRAM = [UInt8](repeating: 0, count: 0x200)
     /// The unpatched IRIX 5.3 IP20 clock uses years since 1970.
     static let irixYearBase = 1970
+    /// Another one makes two machines the same (Tests/ProcessorComparison).
+    public var hostClock: () -> Date = Date.init
 
     public init() {
         clockRegisters[0x01] = 0x04 // real-time mode: 24-hour clock running
@@ -25,7 +27,7 @@ public final class RealTimeClock: MemoryMappedDevice {
     func latchHostTimeIntoRegisters() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
-        let now = Date()
+        let now = hostClock()
         let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday, .nanosecond], from: now)
         let hundredths = (parts.nanosecond ?? 0) / 10_000_000
         clockRegisters[0x05] = RealTimeClock.binaryCodedDecimal(hundredths)

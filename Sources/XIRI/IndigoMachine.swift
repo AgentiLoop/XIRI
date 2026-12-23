@@ -214,7 +214,7 @@ public final class IndigoMachine {
         interruptController.processorInterruptLineSetter = { [processor] lineIndex, asserted in
             processor.setHardwareInterruptLine(lineIndex, asserted: asserted)
         }
-        let serialInterruptUpdater: (Bool) -> Void = { [unowned self] _ in
+        let serialInterruptUpdater: (Bool) -> Void = { [unowned(unsafe) self] _ in
             let anySerialInterrupt = keyboardMouseSerialController.isInterruptAsserted || serialPortsController.isInterruptAsserted
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.serialInterruptLocalZeroBit, asserted: anySerialInterrupt)
         }

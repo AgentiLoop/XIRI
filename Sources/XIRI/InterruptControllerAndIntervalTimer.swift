@@ -130,10 +130,11 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
     }
 
     public func updateProcessorInterruptLines() {
-        processorInterruptLineSetter?(0, (localZeroStatus & localZeroMask) != 0)
-        processorInterruptLineSetter?(1, (localOneStatus & localOneMask) != 0)
-        processorInterruptLineSetter?(2, timerZeroInterruptPending)
-        processorInterruptLineSetter?(3, timerOneInterruptPending)
+        guard let setLine = processorInterruptLineSetter else { return }
+        setLine(0, (localZeroStatus & localZeroMask) != 0)
+        setLine(1, (localOneStatus & localOneMask) != 0)
+        setLine(2, timerZeroInterruptPending)
+        setLine(3, timerOneInterruptPending)
     }
 
     public func advanceEmulatedTime(toInstructionCount currentInstructionCount: UInt64) {

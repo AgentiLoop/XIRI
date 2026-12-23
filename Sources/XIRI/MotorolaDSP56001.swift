@@ -55,7 +55,8 @@ final class MotorolaDSP56001 {
         static let interruptPriority = 0x3f
     }
 
-    unowned var board: Board
+    /// It owns the processor and outlives it. Checked references cost much here.
+    unowned(unsafe) var board: Board
 
     // MARK: State
 
