@@ -26,7 +26,7 @@ public final class IndigoMachine {
         ]
         /// SCSI targets on the built-in bus: (SCSI ID, image path, kind). SGI's
         /// convention puts the system disk at ID 1 and the CD-ROM at ID 4. A
-        /// CD-ROM drive without an image has no disc in it.
+        /// CD-ROM or tape drive without an image is empty.
         public var scsiDevices: [(identifier: Int, imagePath: String?, kind: SCSIStorageDevice.DeviceKind)] = []
         public var tracesSCSI = false
         /// Fit the Entry (LG1) graphics board. With ConsoleOut=video() the guest uses it as console.
@@ -79,8 +79,9 @@ public final class IndigoMachine {
     public var ethernetController: SeeqEthernetController { peripheralController.ethernetController }
     /// The CD-ROM drive with the lowest SCSI ID, whose disc the host can change.
     public var compactDiscReader: SCSIStorageDevice? {
-        scsiController.targets.filter { $0.value.deviceKind == .compactDiscReader }.min { $0.key < $1.key }?.value
+        scsiController.targets.sorted { $0.key < $1.key }.lazy.compactMap { $0.value as? SCSIStorageDevice }.first { $0.deviceKind == .compactDiscReader }
     }
+    public var tapeDrive: SCSITapeDrive? { scsiController.targets.sorted { $0.key < $1.key }.lazy.compactMap { $0.value as? SCSITapeDrive }.first }
     public var audioSystem: IndigoAudioSystem { peripheralController.audioSystem }
     public var parallelPort: IndigoParallelPort { peripheralController.parallelPort }
     public let keyboard: SiliconGraphicsKeyboard
@@ -104,7 +105,8 @@ public final class IndigoMachine {
         scsiController = WesternDigitalSCSIController(physicalAddressSpace: physicalAddressSpace)
         scsiController.tracesCommands = configuration.tracesSCSI
         for device in configuration.scsiDevices {
-            scsiController.targets[device.identifier] = try SCSIStorageDevice(imagePath: device.imagePath, deviceKind: device.kind)
+            scsiController.targets[device.identifier] = device.kind == .tapeDrive ? try SCSITapeDrive(tapePath: device.imagePath)
+                : try SCSIStorageDevice(imagePath: device.imagePath, deviceKind: device.kind)
         }
         peripheralController = HighPerformancePeripheralController(scsiController: scsiController)
         firmware = AdvancedRISCComputingFirmware(physicalAddressSpace: physicalAddressSpace, environmentVariables: configuration.environmentVariables)
@@ -195,7 +197,7 @@ public final class IndigoMachine {
         }
 
         timedDevices = [parallelPort, audioSystem, ethernetController, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
-        for drive in scsiController.targets.values where drive.deviceKind == .compactDiscReader {
+        for case let drive as SCSIStorageDevice in scsiController.targets.values where drive.deviceKind == .compactDiscReader {
             // Music keeps its pitch as the audio system's does.
             drive.playbackClock = { [audioSystem, processor] in
                 audioSystem.followsHostClock ? ProcessInfo.processInfo.systemUptime

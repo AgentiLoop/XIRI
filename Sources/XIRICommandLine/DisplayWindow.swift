@@ -77,7 +77,7 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
     var discWasDropped: ((URL) -> Void)?
 
     private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
-        guard machine.compactDiscReader != nil,
+        guard machine.compactDiscReader != nil || machine.tapeDrive != nil,
               let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               files.count == 1 else { return nil }
         return files[0]
@@ -286,6 +286,8 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
 
     private let ejectItem = NSMenuItem(title: "Eject", action: #selector(ejectDisc), keyEquivalent: "")
 
+    private let ejectTapeItem = NSMenuItem(title: "Eject", action: #selector(ejectTape), keyEquivalent: "")
+
     /// Few key equivalents: the keyboard belongs to the guest.
     private func installMenus() {
         let applicationMenu = NSMenu()
@@ -316,8 +318,14 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         discMenu.addItem(withTitle: "Insert Disc Image…", action: #selector(chooseDisc), keyEquivalent: "").target = self
         ejectItem.target = self
         discMenu.addItem(ejectItem)
+        let tapeMenu = NSMenu(title: "Tape")
+        for (title, action) in [("New Tape…", #selector(makeTape)), ("Insert Tape…", #selector(chooseTape))] {
+            tapeMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        ejectTapeItem.target = self
+        tapeMenu.addItem(ejectTapeItem)
         let mainMenu = NSMenu()
-        for menu in [applicationMenu, editMenu, machineMenu, discMenu] {
+        for menu in [applicationMenu, editMenu, machineMenu, discMenu] + (screenView.machine.tapeDrive == nil ? [] : [tapeMenu]) {
             let item = NSMenuItem()
             item.submenu = menu
             mainMenu.addItem(item)
@@ -329,6 +337,11 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         let drive = screenView.machine.compactDiscReader
         if item === ejectItem {
             let name = drive?.imagePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
+            item.title = name.map { "Eject " + $0 } ?? "Eject"
+            return name != nil
+        }
+        if item === ejectTapeItem {
+            let name = screenView.machine.tapeDrive?.tapePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
             item.title = name.map { "Eject " + $0 } ?? "Eject"
             return name != nil
         }
@@ -529,6 +542,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
 
     /// Puts a disc in the drive, or takes it out if `file` is nil.
     private func changeDisc(to file: URL?, force: Bool = false) {
+        if let file, file.pathExtension.lowercased() == "tap", screenView.machine.tapeDrive != nil { return changeTape(to: file) }
         guard let drive = screenView.machine.compactDiscReader else { return }
         do {
             if let file { try drive.insertDisc(imagePath: file.path, force: force) } else { try drive.ejectDisc(force: force) }
@@ -547,6 +561,60 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             }
             alert.beginSheetModal(for: window) { [weak self] response in
                 if isLocked, response == .alertSecondButtonReturn { self?.changeDisc(to: file, force: true) }
+            }
+        }
+    }
+
+    // MARK: Tapes
+
+    @objc private func ejectTape() { changeTape(to: nil) }
+
+    @objc private func makeTape() {
+        screenView.releaseMouseCapture()
+        let panel = NSSavePanel()
+        panel.message = "The new tape goes into the Indigo’s drive."
+        panel.nameFieldStringValue = "Backup.tap"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let file = panel.url else { return }
+            panel.orderOut(nil)
+            do {
+                // The panel has asked about replacing one that is there.
+                guard self?.screenView.machine.tapeDrive?.tapePath != file.path else { throw CocoaError(.fileWriteFileExists) }
+                try Data().write(to: file, options: .atomic)
+            } catch {
+                self?.tell("The tape could not be made.", error.localizedDescription)
+                return
+            }
+            self?.changeTape(to: file)
+        }
+    }
+
+    @objc private func chooseTape() {
+        screenView.releaseMouseCapture()
+        let panel = NSOpenPanel()
+        panel.message = "Choose a tape (.tap), or a file such as a tar archive to be read from tape."
+        panel.prompt = "Insert"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let file = panel.url else { return }
+            panel.orderOut(nil)
+            self?.changeTape(to: file)
+        }
+    }
+
+    private func changeTape(to file: URL?, force: Bool = false) {
+        guard let drive = screenView.machine.tapeDrive else { return }
+        do {
+            if let file { try drive.insertTape(path: file.path, force: force) } else { try drive.ejectTape(force: force) }
+        } catch {
+            screenView.releaseMouseCapture()
+            guard error is SCSIStorageDevice.DiscChangeError else { return tell("The tape could not be used.", error.localizedDescription) }
+            let alert = NSAlert()
+            alert.messageText = "IRIX is using the tape."
+            alert.informativeText = "Wait until the program is done, or eject it there with “mt unload”. A backup that is interrupted now is incomplete."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Take It Out Anyway")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if response == .alertSecondButtonReturn { self?.changeTape(to: file, force: true) }
             }
         }
     }

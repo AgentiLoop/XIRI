@@ -301,6 +301,25 @@ Insert a **folder of songs** and it becomes an audio CD: any sound files the Mac
 
 One player at a time can use the drive, and `cdplayer` refuses a disc that starts with a data track. `--record-audio` saves the Indigo's sound, so `cdman` but not `cdplayer`. Songs at 44.1 kHz and 16 bits are unchanged; others are converted. Not modelled: CD-TEXT, catalogue numbers, and further indexes within a track.
 
+## Tapes
+
+XIRI can fit a DAT drive, which IRIX 5.3 has a driver for: turn on *Tape drive* in the app's settings, or start with `--tape backup.tap` (or `--tape empty`). A file that is not there becomes a new tape. IRIX makes the devices `/dev/tape` (rewinds when closed) and `/dev/nrtape` (does not) as it starts; if they are missing, run `cd /dev; ./MAKEDEV tape` as root. Then, for example:
+
+```sh
+tar cv /usr/people          # to the tape; tar tv lists it, tar xv brings it back
+Backup /usr/people          # SGI's script around bru; List_tape, Restore
+dump 0ufC /dev/tape 2000m / # the whole disk; restore xf /dev/tape ./etc/passwd
+mt status; mt fsf 1; mt unload
+```
+
+- *New Tape…*, *Insert Tape…* and *Eject* are in the Tape menu while the machine runs, or `tape <file>` and `tape-eject` in the control file. A tape holds 2 GB; programs ask for the next when it is full.
+- Tapes are files in the `.tap` format of the SIMH simulators, so images made by others can be read, too.
+- **Any other file is a tape that can only be read.** `tar --format ustar -cf stuff.tar folder` on the Mac, inserted as a tape, comes out with `tar xv` in IRIX, without a network.
+- A tape that is locked in the Finder is write-protected.
+- A saved machine goes on in the middle of a backup, but does not keep a copy of the tape. If the tape has been written from the start since, IRIX is told that it was changed.
+
+The drive has one partition and does not play music. It follows the SCSI-2 standard and what IRIX's driver asks for, and has not been compared with a real one.
+
 ## Debugging and automation
 
 Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful options include:
@@ -308,6 +327,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | Option | Purpose |
 |---|---|
 | `--cdrom /path/to/install.iso` | Attach a guest install CD image, a folder of songs, or `empty` for a drive without a disc |
+| `--tape /path/to/backup.tap` | Fit a tape drive with this tape in it, or `empty` |
 | `--resume /path/to/name.xiristate` | Go on with a saved machine |
 | `--memory 64` | Set main memory in MB: 16, 32, 64, 128 or 256 |
 | `--dump-state` | Print processor and device state on exit |
@@ -322,7 +342,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `copy`, `offer`, `paste`, `save`, `restore`, `insert`, `eject`, `printer`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `copy`, `offer`, `paste`, `save`, `restore`, `insert`, `eject`, `tape`, `tape-eject`, `printer`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 

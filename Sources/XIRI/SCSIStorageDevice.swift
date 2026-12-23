@@ -22,8 +22,18 @@ public struct SCSICommandOutcome {
     public static let checkConditionStatus: UInt8 = 0x02
 }
 
-public final class SCSIStorageDevice: TimedDevice {
-    public enum DeviceKind { case hardDisk, compactDiscReader }
+/// A drive on the SCSI bus.
+public protocol SCSITarget: AnyObject {
+    var deviceKind: SCSIStorageDevice.DeviceKind { get }
+    /// How many bytes the initiator must send in the DATA OUT phase.
+    func dataOutLength(for commandBlock: [UInt8]) -> Int
+    func executeCommand(_ commandBlock: [UInt8], dataFromInitiator: [UInt8]) -> SCSICommandOutcome
+    func busWasReset()
+    func transferState(_ state: MachineState)
+}
+
+public final class SCSIStorageDevice: SCSITarget, TimedDevice {
+    public enum DeviceKind { case hardDisk, compactDiscReader, tapeDrive }
     public enum DiscChangeError: Error { case discIsLocked }
 
     public let deviceKind: DeviceKind
@@ -52,6 +62,7 @@ public final class SCSIStorageDevice: TimedDevice {
 
     /// An `imagePath` of nil is a CD-ROM drive without a disc.
     public init(imagePath: String?, deviceKind: DeviceKind) throws {
+        precondition(deviceKind != .tapeDrive)
         self.deviceKind = deviceKind
         let writable = deviceKind == .hardDisk && imagePath.map(FileManager.default.isWritableFile(atPath:)) == true
         isReadOnly = !writable
@@ -111,7 +122,7 @@ public final class SCSIStorageDevice: TimedDevice {
     }
 
     /// A reset of the SCSI bus unlocks the door and stops the music.
-    func busWasReset() { lock.withLock { preventsRemoval = false; player.stop() } }
+    public func busWasReset() { lock.withLock { preventsRemoval = false; player.stop() } }
 
     // MARK: Playing
 
@@ -493,7 +504,7 @@ public final class SCSIStorageDevice: TimedDevice {
 // MARK: Saved states
 
 extension SCSIStorageDevice {
-    func transferState(_ state: MachineState) {
+    public func transferState(_ state: MachineState) {
         lock.lock(); defer { lock.unlock() }
         state("logicalBlockLength", &logicalBlockLength)
         state("senseKey", &senseKey)

@@ -12,6 +12,7 @@ struct MachineSettings: Codable, Equatable {
     var name = "Indigo"
     var promPath = "", diskPath = ""
     var discDrive = Drive.empty, discPath = ""
+    var hasTapeDrive = false, tapePath = ""
     var graphicsBoard = GraphicsBoard.entry
     var megabytes = 64
     var hasNetwork = true, playsSound = true, usesMicrophone = false, sharesClipboard = true
@@ -25,6 +26,7 @@ struct MachineSettings: Codable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         func read<Value: Decodable>(_ key: CodingKeys, _ value: inout Value) { value = (try? values.decode(Value.self, forKey: key)) ?? value }
         read(.name, &name); read(.promPath, &promPath); read(.diskPath, &diskPath); read(.discDrive, &discDrive); read(.discPath, &discPath)
+        read(.hasTapeDrive, &hasTapeDrive); read(.tapePath, &tapePath)
         read(.graphicsBoard, &graphicsBoard); read(.megabytes, &megabytes); read(.hasNetwork, &hasNetwork); read(.playsSound, &playsSound)
         read(.usesMicrophone, &usesMicrophone); read(.sharesClipboard, &sharesClipboard); read(.sharedFolder, &sharedFolder); read(.printFolder, &printFolder)
     }
@@ -45,6 +47,7 @@ struct MachineSettings: Codable, Equatable {
             if size != 512 << 10 { return "This boot PROM has \(size) bytes. That of an Indigo R4000 (IP20) has 524,288." }
             if !diskPath.isEmpty, !isFile(diskPath) { return "The hard disk is no longer at \(diskPath)." }
             if !diskPath.isEmpty, !files.isWritableFile(atPath: diskPath) { return "IRIX has to write to its hard disk, and \(diskPath) is locked." }
+            if hasTapeDrive, !tapePath.isEmpty, !isFile(tapePath) { return "The tape is no longer at \(tapePath)." }
             if discDrive == .disc, !files.fileExists(atPath: discPath) { return discPath.isEmpty ? "Choose the disc, or leave the drive empty." : "The disc is no longer at \(discPath)." }
         }
         if hasNetwork, !sharedFolder.isEmpty, !files.fileExists(atPath: sharedFolder) { return "The shared folder is no longer at \(sharedFolder)." }
@@ -64,6 +67,7 @@ struct MachineSettings: Codable, Equatable {
             case .empty: list += ["--cdrom", "empty"]
             case .disc: list += ["--cdrom", discPath]
             }
+            if hasTapeDrive { list += ["--tape", tapePath.isEmpty ? "empty" : tapePath] }
             switch graphicsBoard {
             case .entry: break
             case .xs24: list.append("--xs24")

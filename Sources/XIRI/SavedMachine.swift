@@ -34,6 +34,11 @@ public final class SavedMachine {
     }
     struct Drive: Codable, Equatable {
         var identifier: Int, isCompactDisc: Bool, path: String?, mark: FileMark?, copyName: String?
+        /// Missing in machines saved before there were tape drives.
+        var isTape: Bool?
+        /// Its disc or tape is part of the state, not of the hardware.
+        var isRemovable: Bool { isCompactDisc || isTape == true }
+        var kind: SCSIStorageDevice.DeviceKind { isCompactDisc ? .compactDiscReader : isTape == true ? .tapeDrive : .hardDisk }
     }
     struct Hardware: Codable {
         var megabytes: UInt32, hasEntryGraphics: Bool, usesXS24: Bool, hasDepthPlanes: Bool
@@ -94,12 +99,11 @@ public final class SavedMachine {
             throw SavedMachineError(description: "the machine needs \(path), which is not there")
         }
         for drive in hardware.drives {
-            if let path = drive.path, !drive.isCompactDisc, !FileManager.default.fileExists(atPath: path) {
+            if let path = drive.path, !drive.isRemovable, !FileManager.default.fileExists(atPath: path) {
                 guard let copy = drive.copyName else { throw SavedMachineError(description: "the machine needs \(path), which is not there") }
                 try FileManager.default.copyItem(atPath: folder + "/" + copy, toPath: path)
             }
-            // The disc in the CD-ROM drive is part of the state.
-            configuration.scsiDevices.append((drive.identifier, drive.isCompactDisc ? nil : drive.path, drive.isCompactDisc ? .compactDiscReader : .hardDisk))
+            configuration.scsiDevices.append((drive.identifier, drive.isRemovable ? nil : drive.path, drive.kind))
         }
         return configuration
     }
@@ -116,8 +120,8 @@ public final class SavedMachine {
         }
         guard present.megabytes == hardware.megabytes, present.hasEntryGraphics == hardware.hasEntryGraphics, present.usesXS24 == hardware.usesXS24,
               present.hasDepthPlanes == hardware.hasDepthPlanes,
-              present.drives.map({ [$0.identifier, $0.isCompactDisc ? 1 : 0] }) == hardware.drives.map({ [$0.identifier, $0.isCompactDisc ? 1 : 0] }),
-              zip(present.drives, hardware.drives).allSatisfy({ $0.isCompactDisc || $0.path == $1.path }) else {
+              present.drives.map(\.identifier) == hardware.drives.map(\.identifier), present.drives.map(\.kind) == hardware.drives.map(\.kind),
+              zip(present.drives, hardware.drives).allSatisfy({ $0.isRemovable || $0.path == $1.path }) else {
             throw SavedMachineError(description: "the saved machine is built differently; start it with --resume")
         }
         let before = MachineState()
@@ -144,7 +148,7 @@ public final class SavedMachine {
         let files = FileManager.default
         var changed = [(drive: SCSIStorageDevice, path: String, fresh: String)]()
         for saved in hardware.drives {
-            guard !saved.isCompactDisc, let path = saved.path, let drive = machine.scsiController.targets[saved.identifier] else { continue }
+            guard !saved.isRemovable, let path = saved.path, let drive = machine.scsiController.targets[saved.identifier] as? SCSIStorageDevice else { continue }
             if FileMark(path: path) == saved.mark, drive.hasImageToItself { continue }
             guard let copy = saved.copyName else { throw SavedMachineError(description: "\(path) has changed since the machine was saved") }
             let fresh = path + ".restoring"
@@ -189,7 +193,7 @@ public final class SavedMachine {
         try files.createDirectory(atPath: unfinished, withIntermediateDirectories: true)
         do {
             var hardware = machine.describeHardware()
-            for index in hardware.drives.indices where !hardware.drives[index].isCompactDisc {
+            for index in hardware.drives.indices where !hardware.drives[index].isRemovable {
                 guard let path = hardware.drives[index].path, files.isWritableFile(atPath: path) else { continue }
                 let name = "disk-\(hardware.drives[index].identifier).img"
                 try files.copyItem(atPath: path, toPath: unfinished + "/" + name)
@@ -236,8 +240,9 @@ extension IndigoMachine {
             kernelPath: configuration.kernelImagePath.map(SavedMachine.absolute),
             nonvolatileMemoryPath: configuration.nonvolatileMemoryImagePath.map(SavedMachine.absolute),
             drives: configuration.scsiDevices.sorted { $0.identifier < $1.identifier }.map { device in
-                let isCompactDisc = device.kind == .compactDiscReader, path = isCompactDisc ? nil : device.imagePath.map(SavedMachine.absolute)
-                return .init(identifier: device.identifier, isCompactDisc: isCompactDisc, path: path, mark: path.flatMap { .init(path: $0) }, copyName: nil)
+                let path = device.kind != .hardDisk ? nil : device.imagePath.map(SavedMachine.absolute)
+                return .init(identifier: device.identifier, isCompactDisc: device.kind == .compactDiscReader, path: path, mark: path.flatMap { .init(path: $0) }, copyName: nil,
+                             isTape: device.kind == .tapeDrive)
             })
     }
 

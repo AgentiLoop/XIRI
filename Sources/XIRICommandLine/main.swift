@@ -14,6 +14,9 @@ usage: xiri [options]
                          becomes an audio CD; a .cue file and its files work too. Discs can be
                          changed while the machine runs: from the CD-ROM menu, by dropping an image on
                          the window, or with the control commands insert and eject
+  --tape <file>|empty    SCSI tape drive (DAT) at ID 2 with this tape in it, or without one. A file that is not there
+                         becomes a new tape. Tapes are SIMH .tap files; any other file, such as one made by
+                         tar, is a tape that can only be read. In IRIX, once: cd /dev; ./MAKEDEV tape
   --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID; <id>:empty:cdrom for an empty drive
   --trace-scsi           log SCSI controller commands
   --memory <MB>          main memory size in megabytes (default 64)
@@ -47,6 +50,7 @@ usage: xiri [options]
                          save <folder> (the machine as it is now, for --resume), restore <folder>,
                          printer <folder>|mac|mac:<queue>|none,
                          insert <image or folder> (put a disc in the CD-ROM drive), eject,
+                         tape <file> (put a tape in the tape drive), tape-eject,
                          eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
@@ -169,7 +173,7 @@ var printerName = PrintOutput.standardFolder
 let printOutput = PrintOutput(.init(printerName)) { FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!) }
 var savedMachine: SavedMachine?
 /// Options that describe the machine, which a saved one brings along.
-let hardwareOptions: Set = ["--kernel", "--prom", "--nvram", "--disk", "--cdrom", "--scsi", "--memory", "--arg", "--env", "--video", "--no-graphics",
+let hardwareOptions: Set = ["--kernel", "--prom", "--nvram", "--disk", "--cdrom", "--tape", "--scsi", "--memory", "--arg", "--env", "--video", "--no-graphics",
                             "--xs24", "--xs24z", "--xs24-probe", "--diskless", "--diskless-changes"]
 var usedOptions = Set<String>()
 while !commandLineArguments.isEmpty {
@@ -185,6 +189,7 @@ while !commandLineArguments.isEmpty {
     case "--nvram": configuration.nonvolatileMemoryImagePath = nextValue()
     case "--disk": configuration.scsiDevices.append((1, nextValue(), .hardDisk))
     case "--cdrom": configuration.scsiDevices.append((4, discPath(nextValue()), .compactDiscReader))
+    case "--tape": configuration.scsiDevices.append((2, discPath(nextValue()), .tapeDrive))
     case "--scsi":
         let fields = nextValue().split(separator: ":").map(String.init)
         guard fields.count >= 2, let identifier = Int(fields[0]), (0...7).contains(identifier) else {
@@ -371,6 +376,9 @@ func reportOmittedSongs() {
 }
 reportOmittedSongs()
 machine.compactDiscReader?.guestEjectedDiscHandler = { path in
+    FileHandle.standardError.write("xiri: the guest ejected \(path)\r\n".data(using: .utf8)!)
+}
+machine.tapeDrive?.guestEjectedTapeHandler = { path in
     FileHandle.standardError.write("xiri: the guest ejected \(path)\r\n".data(using: .utf8)!)
 }
 if hasNetwork {
@@ -569,7 +577,7 @@ func flushConsoleOutput() {
     if !pendingOutput.isEmpty { writeConsole(pendingOutput); pendingOutput.removeAll(keepingCapacity: true) }
 }
 
-if appMachine != nil, machine.scsiController.targets.values.contains(where: { !$0.hasImageToItself }) {
+if appMachine != nil, machine.scsiController.targets.values.contains(where: { ($0 as? SCSIStorageDevice)?.hasImageToItself == false }) {
     fail("Another running machine uses its hard disk.", code: 1)
 }
 do {
@@ -722,6 +730,18 @@ func runControlCommands() {
                 FileHandle.standardError.write("xiri: the guest has locked the CD-ROM drive; eject the disc there first\n".data(using: .utf8)!)
             } catch {
                 FileHandle.standardError.write("xiri: could not read \(argument): \(error.localizedDescription)\n".data(using: .utf8)!)
+            }
+        case "tape", "tape-eject":
+            guard let drive = machine.tapeDrive else {
+                FileHandle.standardError.write("xiri: there is no tape drive; start with --tape empty\n".data(using: .utf8)!)
+                continue
+            }
+            do {
+                if command == "tape" { try drive.insertTape(path: argument) } else { try drive.ejectTape(force: argument == "force") }
+            } catch SCSIStorageDevice.DiscChangeError.discIsLocked {
+                FileHandle.standardError.write("xiri: the guest is using the tape; close it there first\n".data(using: .utf8)!)
+            } catch {
+                FileHandle.standardError.write("xiri: could not use \(argument): \(error.localizedDescription)\n".data(using: .utf8)!)
             }
         case "quit":
             machine.requestStop(reason: "quit from the control file")

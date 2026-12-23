@@ -193,6 +193,10 @@ private struct MachineDetailView: View {
                     if machine.settings.discDrive == .disc {
                         PathRow(title: "Disc", empty: "None chosen", path: $machine.settings.discPath, choosesFolders: true)
                     }
+                    Toggle("Tape drive", isOn: $machine.settings.hasTapeDrive)
+                    if machine.settings.hasTapeDrive {
+                        PathRow(title: "Tape", empty: "None; insert one while it runs", path: $machine.settings.tapePath, canClear: true)
+                    }
                     Picker("Graphics", selection: $machine.settings.graphicsBoard) {
                         ForEach(MachineSettings.GraphicsBoard.allCases, id: \.self) { Text($0.title).tag($0) }
                     }

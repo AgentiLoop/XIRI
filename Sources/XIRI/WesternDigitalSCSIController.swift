@@ -42,7 +42,7 @@ public final class WesternDigitalSCSIController: TimedDevice {
 
     // MARK: Targets and bus state
 
-    public var targets: [Int: SCSIStorageDevice] = [:]
+    public var targets: [Int: any SCSITarget] = [:]
     var connectedTargetIdentifier: Int?
     var busPhase: BusPhase = .busFree
     var receivedMessageBytes: [UInt8] = []
@@ -231,7 +231,7 @@ public final class WesternDigitalSCSIController: TimedDevice {
         attentionAsserted = false
     }
 
-    var selectedTarget: SCSIStorageDevice? {
+    var selectedTarget: (any SCSITarget)? {
         connectedTargetIdentifier.flatMap { targets[$0] }
     }
 
