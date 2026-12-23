@@ -589,6 +589,7 @@ public final class WesternDigitalSCSIController: TimedDevice {
             if (value & WesternDigitalSCSIController.dmaControlReset) != 0 {
                 dmaControl = 0
                 dmaDescriptorLoaded = false
+                for target in targets.values { target.busWasReset() }
                 resetChip()
                 return
             }

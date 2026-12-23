@@ -70,6 +70,26 @@ final class IndigoScreenView: NSView {
                                  height: machine.screenImageSource.screenPixelHeight))
         wantsLayer = true
         layer?.magnificationFilter = .nearest
+        registerForDraggedTypes([.fileURL])
+    }
+
+    /// The controller's; called with an image dropped on the screen.
+    var discWasDropped: ((URL) -> Void)?
+
+    private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
+        guard machine.compactDiscReader != nil,
+              let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              files.count == 1, !files[0].hasDirectoryPath else { return nil }
+        return files[0]
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { droppedFile(sender) == nil ? [] : .copy }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let file = droppedFile(sender) else { return false }
+        // Not from inside the drag: a message box would hold up the Finder.
+        DispatchQueue.main.async { [weak self] in self?.discWasDropped?(file) }
+        return true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -205,7 +225,7 @@ final class IndigoScreenView: NSView {
     }
 }
 
-final class DisplayWindowController: NSObject, NSWindowDelegate {
+final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
     let window: NSWindow
     let screenView: IndigoScreenView
     var refreshTimer: Timer?
@@ -229,6 +249,79 @@ final class DisplayWindowController: NSObject, NSWindowDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
+        screenView.discWasDropped = { [weak self] file in self?.changeDisc(to: file) }
+        installMenus()
+    }
+
+    // MARK: Menus
+
+    private let ejectItem = NSMenuItem(title: "Eject", action: #selector(ejectDisc), keyEquivalent: "")
+
+    /// Few key equivalents: the keyboard belongs to the guest.
+    private func installMenus() {
+        let applicationMenu = NSMenu()
+        applicationMenu.addItem(withTitle: "Quit XIRI", action: #selector(quit), keyEquivalent: "q").target = self
+        let discMenu = NSMenu(title: "CD-ROM")
+        discMenu.addItem(withTitle: "Insert Disc Image…", action: #selector(chooseDisc), keyEquivalent: "").target = self
+        ejectItem.target = self
+        discMenu.addItem(ejectItem)
+        let mainMenu = NSMenu()
+        for menu in [applicationMenu, discMenu] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            mainMenu.addItem(item)
+        }
+        NSApplication.shared.mainMenu = mainMenu
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let drive = screenView.machine.compactDiscReader
+        if item === ejectItem {
+            let name = drive?.imagePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
+            item.title = name.map { "Eject " + $0 } ?? "Eject"
+            return name != nil
+        }
+        return item.action != #selector(chooseDisc) || drive != nil
+    }
+
+    @objc private func quit() { screenView.machine.requestStop(reason: "quit from the menu") }
+
+    @objc private func ejectDisc() { changeDisc(to: nil) }
+
+    @objc private func chooseDisc() {
+        screenView.releaseMouseCapture()
+        let panel = NSOpenPanel()
+        panel.message = "Choose a CD-ROM image for the Indigo’s drive."
+        panel.prompt = "Insert"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let file = panel.url else { return }
+            panel.orderOut(nil)
+            self?.changeDisc(to: file)
+        }
+    }
+
+    /// Puts a disc in the drive, or takes it out if `file` is nil.
+    private func changeDisc(to file: URL?, force: Bool = false) {
+        guard let drive = screenView.machine.compactDiscReader else { return }
+        do {
+            if let file { try drive.insertDisc(imagePath: file.path, force: force) } else { try drive.ejectDisc(force: force) }
+        } catch {
+            screenView.releaseMouseCapture()
+            let alert = NSAlert()
+            let isLocked = error is SCSIStorageDevice.DiscChangeError
+            if isLocked {
+                alert.messageText = "IRIX is using the disc."
+                alert.informativeText = "Eject it there first: from its icon on the desktop, or with the command “eject”. Taking it out now can confuse programs that read from it."
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Take It Out Anyway")
+            } else {
+                alert.messageText = "The disc image could not be read."
+                alert.informativeText = error.localizedDescription
+            }
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if isLocked, response == .alertSecondButtonReturn { self?.changeDisc(to: file, force: true) }
+            }
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {

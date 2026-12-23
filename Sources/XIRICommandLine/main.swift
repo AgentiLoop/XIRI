@@ -10,8 +10,10 @@ usage: xiri [options]
   --prom <file>          boot a real IP20 boot PROM image instead
   --nvram <file>         256-byte NVRAM image (created/updated when the PROM saves settings)
   --disk <file>          SCSI hard disk image at ID 1 (use --scsi for other IDs)
-  --cdrom <file>         SCSI CD-ROM image at ID 4
-  --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID
+  --cdrom <file>|empty   SCSI CD-ROM drive at ID 4 with this image in it, or without a disc. Discs can be
+                         changed while the machine runs: from the CD-ROM menu, by dropping an image on
+                         the window, or with the control commands insert and eject
+  --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID; <id>:empty:cdrom for an empty drive
   --trace-scsi           log SCSI controller commands
   --memory <MB>          main memory size in megabytes (default 64)
   --arg <text>           extra argument passed to the kernel (repeatable)
@@ -35,6 +37,8 @@ usage: xiri [options]
                          (sound input),
                          digital-in <sound file>|loopback|off,
                          digital-out <file.wav>|off,
+                         insert <image> (put a disc in the CD-ROM drive), eject,
+                         eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
@@ -74,6 +78,9 @@ usage: xiri [options]
   --trace-firmware       log ARCS firmware calls
 Press Ctrl-] to quit.
 """
+
+/// The image named by --cdrom; nil for a drive without a disc.
+func discPath(_ argument: String) -> String? { argument == "empty" ? nil : argument }
 
 func startRecordingAudio(_ path: String) {
     audioRecorder = AudioFileRecorder(path: path)
@@ -126,13 +133,14 @@ while !commandLineArguments.isEmpty {
     case "--prom": configuration.bootPROMImagePath = nextValue()
     case "--nvram": configuration.nonvolatileMemoryImagePath = nextValue()
     case "--disk": configuration.scsiDevices.append((1, nextValue(), .hardDisk))
-    case "--cdrom": configuration.scsiDevices.append((4, nextValue(), .compactDiscReader))
+    case "--cdrom": configuration.scsiDevices.append((4, discPath(nextValue()), .compactDiscReader))
     case "--scsi":
         let fields = nextValue().split(separator: ":").map(String.init)
         guard fields.count >= 2, let identifier = Int(fields[0]), (0...7).contains(identifier) else {
             FileHandle.standardError.write("xiri: --scsi expects <id>:<file>[:cdrom]\n".data(using: .utf8)!); exit(2)
         }
-        configuration.scsiDevices.append((identifier, fields[1], fields.count > 2 && fields[2] == "cdrom" ? .compactDiscReader : .hardDisk))
+        let isCompactDisc = fields.count > 2 && fields[2] == "cdrom"
+        configuration.scsiDevices.append((identifier, isCompactDisc ? discPath(fields[1]) : fields[1], isCompactDisc ? .compactDiscReader : .hardDisk))
     case "--trace-scsi": configuration.tracesSCSI = true
     case "--memory": configuration.mainMemorySizeInMegabytes = UInt32(nextValue()) ?? 64
     case "--arg": configuration.kernelArguments.append(nextValue())
@@ -288,6 +296,9 @@ do {
 } catch {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
+}
+machine.compactDiscReader?.guestEjectedDiscHandler = { path in
+    FileHandle.standardError.write("xiri: the guest ejected \(path)\r\n".data(using: .utf8)!)
 }
 if hasNetwork {
     var bootSource: NetworkBootSource?
@@ -583,6 +594,18 @@ func runControlCommands() {
         case "digital-in": connectDigitalInput(argument)
         case "digital-out": connectDigitalOutput(argument)
         case "listen": connectSoundInput(argument)
+        case "insert", "eject":
+            guard let drive = machine.compactDiscReader else {
+                FileHandle.standardError.write("xiri: there is no CD-ROM drive; start with --cdrom empty\n".data(using: .utf8)!)
+                continue
+            }
+            do {
+                if command == "insert" { try drive.insertDisc(imagePath: argument) } else { try drive.ejectDisc(force: argument == "force") }
+            } catch SCSIStorageDevice.DiscChangeError.discIsLocked {
+                FileHandle.standardError.write("xiri: the guest has locked the CD-ROM drive; eject the disc there first\n".data(using: .utf8)!)
+            } catch {
+                FileHandle.standardError.write("xiri: could not read \(argument): \(error.localizedDescription)\n".data(using: .utf8)!)
+            }
         case "quit":
             machine.requestStop(reason: "quit from the control file")
         default:

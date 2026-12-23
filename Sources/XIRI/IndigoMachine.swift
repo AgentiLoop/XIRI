@@ -25,8 +25,9 @@ public final class IndigoMachine {
             ("console", "d"),
         ]
         /// SCSI targets on the built-in bus: (SCSI ID, image path, kind). SGI's
-        /// convention puts the system disk at ID 1 and the CD-ROM at ID 4.
-        public var scsiDevices: [(identifier: Int, imagePath: String, kind: SCSIStorageDevice.DeviceKind)] = []
+        /// convention puts the system disk at ID 1 and the CD-ROM at ID 4. A
+        /// CD-ROM drive without an image has no disc in it.
+        public var scsiDevices: [(identifier: Int, imagePath: String?, kind: SCSIStorageDevice.DeviceKind)] = []
         public var tracesSCSI = false
         /// Fit the Entry (LG1) graphics board. With ConsoleOut=video() the guest uses it as console.
         public var hasEntryGraphics = true
@@ -74,6 +75,10 @@ public final class IndigoMachine {
     /// The board whose screen the host shows: GR2 when fitted, else LG1.
     public var screenImageSource: IndigoScreenImageSource { expressGraphics ?? entryGraphics }
     public var ethernetController: SeeqEthernetController { peripheralController.ethernetController }
+    /// The CD-ROM drive with the lowest SCSI ID, whose disc the host can change.
+    public var compactDiscReader: SCSIStorageDevice? {
+        scsiController.targets.filter { $0.value.deviceKind == .compactDiscReader }.min { $0.key < $1.key }?.value
+    }
     public var audioSystem: IndigoAudioSystem { peripheralController.audioSystem }
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware

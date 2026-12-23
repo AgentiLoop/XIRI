@@ -193,13 +193,27 @@ The kernel of IRIX 5.3 has the client side built in; the NFS product is not need
 
 Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
 
+## Changing CDs
+
+A disc can be changed while IRIX runs. Start with `--cdrom image.iso`, or with `--cdrom empty` for a drive without a disc: IRIX looks for drives only when it starts. Then
+
+- choose *Insert Disc Image…* in the CD-ROM menu,
+- drop an image on the window, or
+- without a window, append `insert /path/to/image.iso` to the control file.
+
+IRIX mounts SGI (EFS) and ISO 9660 discs on `/CDROM` by itself after a few seconds. To take a disc out, enter `eject` in IRIX. While a disc is mounted IRIX keeps the drive locked, so XIRI refuses to change it from the Mac unless you insist: *Take It Out Anyway*, or `eject force` in the control file. IRIX then needs up to 45 seconds to notice.
+
+With ISO 9660 discs, the first `eject` in IRIX 5.3 can say "Unable to eject"; a second one works. IRIX looks at the drive before its own ISO 9660 program has let go of it.
+
+Images are plain sector files (`.iso`, `.img`). Audio CDs are not supported yet.
+
 ## Debugging and automation
 
 Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful options include:
 
 | Option | Purpose |
 |---|---|
-| `--cdrom /path/to/install.iso` | Attach a guest install CD image |
+| `--cdrom /path/to/install.iso` | Attach a guest install CD image, or `empty` for a drive without a disc |
 | `--memory 64` | Set main memory in MB |
 | `--dump-state` | Print processor and device state on exit |
 | `--instructions N` | Stop after a bounded instruction count |
@@ -212,7 +226,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 
