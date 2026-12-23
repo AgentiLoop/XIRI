@@ -134,6 +134,10 @@ public final class IndigoMachine {
                                               length: LightEntryGraphics.graphicsSlotLength, name: "LG1")
             entryGraphics.verticalRetraceHandler = { [interruptController] in interruptController.signalVerticalRetrace() }
         }
+        if !configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 {
+            physicalAddressSpace.attachDevice(EmptyGraphicsSlot(), physicalStart: LightEntryGraphics.graphicsSlotAddress,
+                                              length: LightEntryGraphics.graphicsSlotLength, name: "empty graphics slot")
+        }
         memoryController.memoryBankConfigurationHandler = { [physicalAddressSpace] descriptors in
             physicalAddressSpace.configureMemoryBanks(descriptors: descriptors)
         }

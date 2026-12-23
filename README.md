@@ -47,6 +47,16 @@ For the experimental XS24 board, use an IRIX installation configured for that bo
 
 Back up disk and NVRAM images first. Use separate copies for separate running instances: do not attach the same writable disk to two emulators. Installation and filesystem formatting modify the selected guest image.
 
+### Without a graphics board
+
+`--no-graphics` leaves the graphics slot empty, as in the server version of the Indigo. The PROM menu and IRIX's login are then on serial port 1, the terminal XIRI runs in:
+
+```sh
+.build/release/xiri --prom /path/to/ip20prom.bin --nvram /path/to/nvram.bin --disk /path/to/irix.img --no-graphics
+```
+
+While the NVRAM's `console` is `g`, the PROM stops at its menu (choose 1 to start IRIX); after `setenv console d` in the command monitor it starts by itself.
+
 For a directly loaded kernel, use `--kernel /path/to/kernel` instead of a PROM. Run `.build/release/xiri --help` for all options. The CLI's older XS24 warning still says GL programs do not draw; the experimental coverage and limitations below are more specific.
 
 ## Graphics status

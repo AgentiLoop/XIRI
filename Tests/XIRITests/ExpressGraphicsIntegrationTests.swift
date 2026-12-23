@@ -51,13 +51,6 @@ final class ExpressGraphicsIntegrationTests: XCTestCase {
         XCTAssertEqual(try makeMachine().interruptController.mappableStatus & 1, 0)
     }
 
-    func testNoGraphicsRemainsUnmapped() throws {
-        let machine = try makeMachine(entry: false)
-        XCTAssertNil(machine.expressGraphics)
-        XCTAssertThrowsError(try machine.physicalAddressSpace.readWord(0x1f06_a07c))
-        XCTAssertThrowsError(try machine.physicalAddressSpace.readWord(0x1f3f_0000))
-    }
-
     func testXS24DoesNotUseLG1DMAFastPath() throws {
         let machine = try makeMachine(xs24: true)
         var accesses = [ExpressGraphics.RegisterAccess]()

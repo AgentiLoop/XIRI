@@ -54,7 +54,8 @@ usage: xiri [options]
   --netboot <folder or image>  boot the guest over the network from the files of a folder, or of
                          an SGI disk or CD image; IRIX can install itself that way too
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
-  --no-graphics          remove the Entry graphics board
+  --no-graphics          remove the Entry graphics board, as in SGI's Indigo server; the console is then on
+                         serial port 1, this terminal
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
                          IRIS GL and OpenGL programs draw.
@@ -207,6 +208,10 @@ if configuration.usesExperimentalXS24 && !runsXS24Probe {
         FileHandle.standardError.write("xiri: --xs24 requires --prom and cannot use --kernel or --no-graphics\n".data(using: .utf8)!)
         exit(2)
     }
+}
+if showsWindow && !configuration.hasEntryGraphics {
+    FileHandle.standardError.write("xiri: --window needs a graphics board and cannot be used with --no-graphics\n".data(using: .utf8)!)
+    exit(2)
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
