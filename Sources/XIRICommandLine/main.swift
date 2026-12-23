@@ -45,6 +45,7 @@ usage: xiri [options]
                          offer <file> (its text is what IRIX's programs paste next),
                          copy <file> (save the text marked in IRIX there); the last two need the network,
                          save <folder> (the machine as it is now, for --resume), restore <folder>,
+                         printer <folder>|mac|mac:<queue>|none,
                          insert <image or folder> (put a disc in the CD-ROM drive), eject,
                          eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
@@ -74,6 +75,10 @@ usage: xiri [options]
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
   --no-clipboard         with --window, keep the Mac's clipboard and IRIX's apart. Otherwise text copied on one side
                          can be pasted on the other, once the guest has a network address
+  --printer <folder>|mac|mac:<queue>|none  what is on the Indigo's parallel port: a printer that makes PDF files
+                         in this folder (default: Documents/Indigo Prints), the Mac's default printer, another of
+                         its printers, or nothing. PostScript needs Ghostscript to become PDF. To set it up in
+                         IRIX, as root: see "Printing" in the README
   --no-graphics          remove the Entry graphics board, as in SGI's Indigo server; the console is then on
                          serial port 1, this terminal
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
@@ -137,6 +142,8 @@ var controlFileRemainder = ""
 var controlCommands = [String]()
 var controlWaitUntilInstructionCount: UInt64 = 0
 var triggeredInputs: [(trigger: String, text: String)] = []
+var printerName = PrintOutput.standardFolder
+let printOutput = PrintOutput(.init(printerName)) { FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!) }
 var savedMachine: SavedMachine?
 /// Options that describe the machine, which a saved one brings along.
 let hardwareOptions: Set = ["--kernel", "--prom", "--nvram", "--disk", "--cdrom", "--scsi", "--memory", "--arg", "--env", "--video", "--no-graphics",
@@ -231,6 +238,7 @@ while !commandLineArguments.isEmpty {
             FileHandle.standardError.write("xiri: --forward expects <port>:<guest port>\n".data(using: .utf8)!); exit(2)
         }
         networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
+    case "--printer": printerName = nextValue()
     case "--no-clipboard": sharesClipboard = false
     case "--no-sound": playsSound = false
     case "--audio-input": soundInputName = nextValue()
@@ -383,6 +391,19 @@ if hasNetwork {
     machine.ethernetController.link = network
     guestClipboard = GuestClipboard { network.connectToGuest(port: $0) }
 }
+/// "none" pulls the cable; anything else is a destination.
+func connectPrinter(_ name: String) {
+    if name == "none" {
+        machine.parallelPort.printer = nil
+        return
+    }
+    printOutput.destination = .init(name)
+    guard machine.parallelPort.printer?.documentHandler == nil else { return }
+    let printer = machine.parallelPort.printer ?? IndigoPrinter()
+    printer.documentHandler = { printOutput.print($0) }
+    machine.parallelPort.printer = printer
+}
+connectPrinter(printerName)
 if showsWindow && playsSound {
     soundOutput = SoundOutput()
     if machine.compactDiscReader != nil { discSoundOutput = SoundOutput() }
@@ -669,6 +690,7 @@ func runControlCommands() {
                     FileHandle.standardError.write("xiri: copy: \(error.localizedDescription)\r\n".data(using: .utf8)!)
                 }
             }
+        case "printer": connectPrinter(argument)
         case "save": saveMachine(to: argument)
         case "restore": restoreMachine(from: argument)
         case "insert", "eject":
@@ -750,6 +772,8 @@ func runEmulationAndReport() {
     flushConsoleOutput()
     audioRecorder?.flush()
     digitalAudioRecorder?.flush()
+    machine.parallelPort.printer?.finishDocument()
+    printOutput.waitUntilDone()
     if dumpsState {
         let processor = machine.processor
         let interrupts = machine.interruptController

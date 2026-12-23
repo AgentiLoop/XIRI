@@ -291,6 +291,9 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
         for (title, action) in [("Save State…", #selector(chooseSave)), ("Restore State…", #selector(chooseRestore)), ("Save State and Quit…", #selector(chooseSaveAndQuit))] {
             machineMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
+        machineMenu.addItem(.separator())
+        machineMenu.addItem(withTitle: "Show Prints", action: #selector(showPrints), keyEquivalent: "").target = self
+        machineMenu.addItem(withTitle: "Choose Folder for Prints…", action: #selector(choosePrintFolder), keyEquivalent: "").target = self
         // Neither can reach the guest.
         UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true, "NSDisabledCharacterPaletteMenuItem": true])
         // Without a target: the text fields of a panel want them too.
@@ -317,10 +320,39 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
             item.title = name.map { "Eject " + $0 } ?? "Eject"
             return name != nil
         }
+        if item.action == #selector(showPrints) { return printFolder != nil }
         return item.action != #selector(chooseDisc) || drive != nil
     }
 
     @objc private func quit() { screenView.machine.requestStop(reason: "quit from the menu") }
+
+    // MARK: Printing
+
+    /// Nil before the first print, or when the prints go to a printer.
+    private var printFolder: String? {
+        guard case .folder(let folder) = printOutput.destination, FileManager.default.fileExists(atPath: folder) else { return nil }
+        return folder
+    }
+
+    @objc private func showPrints() {
+        guard let printFolder else { return }
+        screenView.releaseMouseCapture()
+        NSWorkspace.shared.open(URL(fileURLWithPath: printFolder))
+    }
+
+    @objc private func choosePrintFolder() {
+        screenView.releaseMouseCapture()
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "What the Indigo prints on its parallel port goes to this folder."
+        panel.prompt = "Choose"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let folder = panel.url else { return }
+            EmulationThread.perform { connectPrinter(folder.path) }
+        }
+    }
 
     // MARK: Saved states
 

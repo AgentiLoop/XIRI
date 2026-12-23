@@ -260,6 +260,11 @@ extension IndigoMachine {
         state.group("keyboard") { keyboard.transferState(state) }
         state.group("firmware") { firmware.transferState(state) }
         state.group("ethernet") { ethernetController.transferState(state) }
+        // Machines saved before there was a port have none.
+        if !state.isLoading || state.contains(group: "parallelPort") {
+            state.group("parallelPort") { parallelPort.transferState(state) }
+            state.group("printer") { (parallelPort.printer ?? IndigoPrinter()).transferState(state) }
+        } else { parallelPort.powerOnReset() }
         state.group("audio") { audioSystem.transferState(state) }
         state.group("scsi") { scsiController.transferState(state) }
         for (identifier, target) in scsiController.targets.sorted(by: { $0.key < $1.key }) {

@@ -5,6 +5,7 @@
 // as they would with an unpopulated board (NetBSD sgimips hpcreg.h).
 //   0x0000-0x005f  Ethernet DMA channel  (SeeqEthernetController)
 //   0x0088-0x009f  SCSI DMA channel      (WesternDigitalSCSIController)
+//   0x00a8-0x00bf  Centronics port DMA channel, 0x0135 its status  (IndigoParallelPort)
 //   0x0100-0x011f  Seeq 80C03 Ethernet controller registers (SeeqEthernetController)
 //   0x0120-0x0127  WD33C93A SCSI controller: address/aux status, data
 //   0x0180-0x01b7  Hollywood audio DSP registers  (IndigoAudioSystem)
@@ -27,6 +28,7 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
     public let scsiController: WesternDigitalSCSIController
     public let ethernetController = SeeqEthernetController()
     public let audioSystem = IndigoAudioSystem()
+    public let parallelPort = IndigoParallelPort()
 
     public init(scsiController: WesternDigitalSCSIController) {
         self.scsiController = scsiController
@@ -47,6 +49,10 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             return byteCount == 1 ? UInt64(value) : UInt64(value) << 8
         case 0x0000..<0x0060:
             return UInt64(ethernetController.readChannelRegister(offset: offset))
+        case 0x00a8..<0x00c0:
+            return UInt64(parallelPort.readRegister(offset: offset & ~3))
+        case 0x0134..<0x0138:
+            return UInt64(parallelPort.readStatus())
         case 0x0060..<0x00c0:
             return UInt64(dmaChannelRegisters[Int(offset >> 2)])
         case 0x0180..<0x01b8:
@@ -90,6 +96,12 @@ public final class HighPerformancePeripheralController: MemoryMappedDevice {
             return true
         case 0x0000..<0x0060:
             ethernetController.writeChannelRegister(offset: offset, value: UInt32(truncatingIfNeeded: value))
+            return true
+        case 0x00a8..<0x00c0:
+            parallelPort.writeRegister(offset: offset & ~3, value: UInt32(truncatingIfNeeded: value))
+            return true
+        case 0x0134..<0x0138:
+            parallelPort.writeStatus(UInt8(truncatingIfNeeded: value))
             return true
         case 0x0060..<0x00c0:
             dmaChannelRegisters[Int(offset >> 2)] = UInt32(truncatingIfNeeded: value)

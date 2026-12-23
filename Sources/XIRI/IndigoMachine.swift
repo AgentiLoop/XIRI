@@ -53,6 +53,8 @@ public final class IndigoMachine {
     public static let serialInterruptLocalZeroBit = 5
     /// INT2 local 0 bit of the WD33C93A SCSI controller (hpc.c device table).
     public static let scsiInterruptLocalZeroBit = 2
+    /// LIO_CENTR in IRIX's sys/IP20.h.
+    public static let parallelPortInterruptLocalZeroBit = 1
     /// INT2 local 0 bit of the Ethernet channel (IRIX 5.3 if_ec2.o: setlclvector 3).
     public static let ethernetInterruptLocalZeroBit = 3
     /// INT2 local 0 bit of the MC's graphics DMA engine (IRIX LIO_GDMA).
@@ -80,6 +82,7 @@ public final class IndigoMachine {
         scsiController.targets.filter { $0.value.deviceKind == .compactDiscReader }.min { $0.key < $1.key }?.value
     }
     public var audioSystem: IndigoAudioSystem { peripheralController.audioSystem }
+    public var parallelPort: IndigoParallelPort { peripheralController.parallelPort }
     public let keyboard: SiliconGraphicsKeyboard
     public let firmware: AdvancedRISCComputingFirmware
     var timedDevices: [TimedDevice] = []
@@ -183,7 +186,15 @@ public final class IndigoMachine {
             interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.ethernetInterruptLocalZeroBit, asserted: asserted)
         }
 
-        timedDevices = [audioSystem, ethernetController, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        let parallelPort = peripheralController.parallelPort
+        parallelPort.mainMemoryReader = { [physicalAddressSpace] address, byteCount in
+            physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: address, byteCount: byteCount)
+        }
+        parallelPort.interruptLineSetter = { [interruptController] asserted in
+            interruptController.setLocalInterruptSource(group: 0, bit: IndigoMachine.parallelPortInterruptLocalZeroBit, asserted: asserted)
+        }
+
+        timedDevices = [parallelPort, audioSystem, ethernetController, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
         for drive in scsiController.targets.values where drive.deviceKind == .compactDiscReader {
             // Music keeps its pitch as the audio system's does.
             drive.playbackClock = { [audioSystem, processor] in

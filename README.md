@@ -208,6 +208,29 @@ All but ⌘V needs a [network address](#network) in IRIX and a user who has logg
 
 The Mac's text is only offered when you enter XIRI's window, and read when a program in IRIX pastes it. Text a password manager marks as secret is not offered; ⌘V still types it. `--no-clipboard` keeps the two sides apart. Without a window, the control file has `copy <file>`, `offer <file>` and `paste <file>`. Pictures and files do not go across; use [`--share`](#sharing-a-folder-of-the-mac) for files.
 
+## Printing
+
+A printer is connected to the Indigo's parallel port. What IRIX prints becomes a PDF in `Documents/Indigo Prints` on the Mac, one for each print request; *Show Prints* in the Machine menu opens the folder.
+
+Set the printer up once in IRIX. Either open the Printer Manager (`printers`) as root and choose *Add…*: any name, connection *Local*, type *Generic PostScript (Face Down Pages)*, then *Parallel* and *Built In*. Or, as root:
+
+```sh
+/usr/lib/lpshut
+/usr/lib/lpadmin -pmac -mgpsinterface -v/dev/plp
+/usr/lib/lpadmin -dmac
+/usr/lib/lpsched
+/usr/lib/accept mac; enable mac
+```
+
+Then `lp file` prints text, PostScript and SGI images, and so do programs that print through `lp`. IRIX puts a page with your name in front; `lp -onobanner` leaves it out. Without any setting up, `cat file > /dev/plp` prints as well.
+
+- PDF needs [Ghostscript](https://www.ghostscript.com) (`brew install ghostscript`), because macOS no longer reads PostScript. Without it, or when it cannot read a document, the file stays PostScript (`.ps`). Plain text needs nothing. Data for other kinds of printer is kept as it came (`.prn`).
+- `--printer ~/Prints` or *Choose Folder for Prints…* uses another folder. `--printer mac` prints on paper with the Mac's default printer and `--printer mac:<queue>` with another (`lpstat -e` lists them); what it does not take goes to the folder.
+- `--printer none` pulls the cable. IRIX then waits until there is a printer again: `printer <folder>` in the control file.
+- A cancelled request may leave a file with the part that was already sent, as paper would.
+
+The port is emulated from what IRIX's own driver does with it and has not been compared with a real Indigo. SGI's drivers for other printers were not tried.
+
 ## Saving and resuming
 
 A running machine can be put away and go on later exactly where it was, in the middle of whatever it is doing. *Save State…* in the Machine menu keeps it in a folder, `name.xiristate`; *Save State and Quit…* also ends XIRI. To go on:
@@ -263,11 +286,12 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--forward 2323:23` | Lead a TCP port of this Mac to the guest |
 | `--netboot /path/to/folder-or-image` | Boot or install the guest over the network |
 | `--share /path/to/folder` | Share a folder of the Mac with the guest, as `/mac` |
+| `--printer /path/to/folder` | Where prints go; `mac` for paper, `none` for no printer |
 | `--diskless /path/to/irix.img` | Run without a disk, from an image that is only read |
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `copy`, `offer`, `paste`, `save`, `restore`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `copy`, `offer`, `paste`, `save`, `restore`, `insert`, `eject`, `printer`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 
