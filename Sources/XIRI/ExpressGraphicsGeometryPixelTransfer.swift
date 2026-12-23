@@ -172,6 +172,8 @@ extension ExpressGraphicsGeometryCommandInterpreter {
     private func readPixelWords(x: Int, y: Int, width: Int, rowCount: Int, wordsPerRow: Int, pixelsPerWord: Int, topRowFirst: Bool,
                                 frameBuffer: ExpressGraphicsFrameBuffer) -> [UInt32] {
         let bitsPerPixel = UInt32(32 / pixelsPerWord)
+        // IRIS GL's zsource, or OpenGL's depth and stencil reads.
+        let readsDepth = hasDepthPlanes && (context.readsDepthPlanes || context.keptStateWords[0x10a]?.first == 2)
         var readWords = [UInt32](repeating: 0, count: rowCount * wordsPerRow)
         for row in 0..<rowCount {
             let screenY = context.windowOriginY + y + (topRowFirst ? rowCount - 1 - row : row)
@@ -179,7 +181,8 @@ extension ExpressGraphicsGeometryCommandInterpreter {
             for column in 0..<width {
                 let screenX = context.windowOriginX + x + column
                 guard screenX >= 0, screenX < ExpressGraphicsFrameBuffer.width else { continue }
-                let value = readPixelValue(ofFrameBufferWord: frameBuffer.pixelWord(x: screenX, y: screenY))
+                let value = readsDepth ? frameBuffer.depthWord(x: screenX, y: screenY) & 0xff_ffff
+                    : readPixelValue(ofFrameBufferWord: frameBuffer.pixelWord(x: screenX, y: screenY))
                 let keptBits = bitsPerPixel == 32 ? value : value & (1 << bitsPerPixel - 1)
                 readWords[row * wordsPerRow + column / pixelsPerWord]
                     |= keptBits << (32 - bitsPerPixel * UInt32(column % pixelsPerWord + 1))

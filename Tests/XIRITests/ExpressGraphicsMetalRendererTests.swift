@@ -23,10 +23,17 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
     override func setUpWithError() throws {
         let device = MTLCreateSystemDefaultDevice()
         try XCTSkipUnless(device?.hasUnifiedMemory == true && device?.supportsFamily(.apple4) == true, "no suitable GPU")
-        metal = ExpressGraphics()
-        software = ExpressGraphics(usesMetalRenderer: false)
+        makeBoards(hasDepthPlanes: false)
         guard metal.drawsWithMetal else { throw CocoaError(.featureUnsupported) }
         XCTAssertFalse(software.drawsWithMetal)
+    }
+
+    private var testsDepth = false
+
+    private func makeBoards(hasDepthPlanes: Bool) {
+        testsDepth = hasDepthPlanes
+        metal = ExpressGraphics(hasDepthPlanes: hasDepthPlanes)
+        software = ExpressGraphics(usesMetalRenderer: false, hasDepthPlanes: hasDepthPlanes)
         write(0x6a078, 0)
         send(0x1df, [1])
         write(0x6a04c, 0)
@@ -156,7 +163,7 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
         send(0x0e2, [number(0...4) == 0 ? number(2...3) : 1])
         send(0x01f, [number(0...1)] + (0..<32).map { _ in anyWord() })
         write(0x40000 + 0x03b * 4, 0)
-        for value in [0, Float(width - 1), 0, Float(height - 1), 0, 1] { write(0x40000 + 0x1df * 4, value.bitPattern) }
+        for value in [0, Float(width - 1), 0, Float(height - 1), testsDepth ? 0x3f_ffff : 0, testsDepth ? 0x40_0000 : 1] { write(0x40000 + 0x1df * 4, value.bitPattern) }
         send(0x026, [number(0...3) == 0 ? 1 : 0])
         send(0x025, [number(0...1), number(0...5), number(0...5)])
         send(0x011, [number(0...1)])
@@ -174,14 +181,36 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
         if number(0...3) == 0 { port(0x3030, [fraction(0...4100)]) }
         port(0x2113, [fraction(-0.1...1.1), fraction(0...1), fraction(0...1), fraction(0...1)])
         // Some lie outside the view volume and are clipped.
-        port(0x1063, [fraction(-1.4...1.4), fraction(-1.4...1.4)])
+        if testsDepth {
+            port(0x0863, [fraction(-1.4...1.4), fraction(-1.4...1.4), fraction(-1.1...1.1)])
+        } else {
+            port(0x1063, [fraction(-1.4...1.4), fraction(-1.4...1.4)])
+        }
+    }
+
+    private func setDepthState() {
+        send(0x014, [number(0...3) == 0 ? 0 : 1])
+        send(0x024, [[1, 3, 4, 6, number(0...7)][Int(number(0...4))]])
+        send(0x00a, [[0xff_ffff, 0x7f_ffff, 0, anyWord() & 0xff_ffff][Int(number(0...3))]])
+        send(0x00e, [number(0...1) * 4])
+        send(0x00f, [number(0...1), number(0...15), number(0...7), number(0...15), number(0...5), number(0...5), number(0...5)])
+        send(0x010, [number(0...15)])
+        send(0x00d, [number(0...4) == 0 ? 1 : 0])
+        write(0x40000 + 0x0e4 * 4, fraction(0...2).bitPattern)
+        write(0x40000 + 0x0e4 * 4, fraction(-3000...3000).bitPattern)
+        switch number(0...4) {
+        case 0: send(0x09f, [0xff_ffff])
+        case 1: send(0x0a1, [number(0...15), number(0...15)])
+        case 2: send(0x68a0, [anyWord(), number(-0x80_0000...0x7f_ffff), number(0...1) * 0xff_ffff])
+        default: break
+        }
     }
 
     private func drawWithGeometry() {
         switch number(0...9) {
         case 8:
             // A span of finished pixels, as textured primitives arrive.
-            port(0x029, [6144 + fraction(-20...400), 1, 6144 + fraction(-5...300), 0, 0, 0])
+            port(0x029, [6144 + fraction(-20...400), 1, 6144 + fraction(-5...300), 0, fraction(0...8e6), fraction(-9e4...9e4)])
             for _ in 0..<30 {
                 if number(0...5) == 0 { write(0x40000 + 0x02d * 4, 0) }
                 write(0x40000 + 0x682a * 4, anyWord())
@@ -231,6 +260,24 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testDepthAndStencilMatchTheSoftwarePath() {
+        makeBoards(hasDepthPlanes: true)
+        for round in 0..<8 {
+            for _ in 0..<12 {
+                setGeometryState()
+                setDepthState()
+                for _ in 0..<8 { drawWithGeometry() }
+            }
+            assertSamePixels("round \(round)")
+            var wrong = 0
+            for y in 0..<1024 {
+                for x in 0..<1280 where metal.frameBuffer.depthWord(x: x, y: y) != software.frameBuffer.depthWord(x: x, y: y) { wrong += 1 }
+            }
+            XCTAssertEqual(wrong, 0, "depth words of round \(round)")
+        }
+        XCTAssertEqual(metal.frameBuffer.renderer?.failedBatchCount, 0)
     }
 
     func testGeometryDrawingMatchesTheSoftwarePath() {

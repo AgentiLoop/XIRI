@@ -57,7 +57,7 @@ final class ExpressGraphicsMetalRenderer {
     private static let tileSize = 32
     private static let tileColumns = width / tileSize, tileRows = height / tileSize
     private static let tileCount = tileColumns * tileRows
-    private static let recordWordCount = 21
+    private static let recordWordCount = 29
     private static let none = UInt32.max
     private static let recordCapacity = 4096
     private static let dataCapacity = 1 << 18
@@ -89,6 +89,8 @@ final class ExpressGraphicsMetalRenderer {
     /// A byte a pixel, set when its colour planes are drawn; the presenting
     /// scanout clears it.
     let paintedBuffer: MTLBuffer
+    /// The Z option's planes; one word without them.
+    private let depthBuffer: MTLBuffer
     private let scratchBuffer: MTLBuffer
     private var batches = [Batch]()
     private var batchIndex = 0
@@ -98,23 +100,25 @@ final class ExpressGraphicsMetalRenderer {
     private var recordCount = 0, firstRecordOfList = 0
     private var dataCount = 0, plannedEntryCount = 0, entryCount = 0, tileTableCount = 0
     private var hasWork: Bool { recordCount > 0 || encoder != nil }
-    /// The last clip list, stipple and tile of this batch, not stored again.
-    private var kept = [(words: [UInt32], offset: UInt32)](repeating: ([], 0), count: 3)
+    /// The last clip list, stipple, tile and depth style of this batch, not stored again.
+    private var kept = [(words: [UInt32], offset: UInt32)](repeating: ([], 0), count: 4)
 
     private(set) var submittedBatchCount = 0
     private(set) var recordedPrimitiveCount = 0
     private(set) var failedBatchCount = 0
 
-    init?() {
-        let byteCount = Self.width * Self.height * 4
+    init?(hasDepthPlanes: Bool = false) {
+        let byteCount = Self.width * Self.height * 4, depthByteCount = hasDepthPlanes ? byteCount : 4
         guard let context = ExpressGraphicsMetalContext.shared,
               let pixels = context.device.makeBuffer(length: byteCount, options: .storageModeShared),
               let painted = context.device.makeBuffer(length: byteCount / 4, options: .storageModeShared),
+              let depth = context.device.makeBuffer(length: depthByteCount, options: .storageModeShared),
               let scratch = context.device.makeBuffer(length: byteCount, options: .storageModePrivate),
               let batch = Batch(device: context.device) else { return nil }
         memset(pixels.contents(), 0, byteCount)
         memset(painted.contents(), 0, byteCount / 4)
-        (self.context, pixelBuffer, paintedBuffer, scratchBuffer) = (context, pixels, painted, scratch)
+        memset(depth.contents(), 0, depthByteCount)
+        (self.context, pixelBuffer, paintedBuffer, depthBuffer, scratchBuffer) = (context, pixels, painted, depth, scratch)
         batches = [batch]
     }
 
@@ -134,6 +138,11 @@ final class ExpressGraphicsMetalRenderer {
         return UnsafePointer(pixelBuffer.contents().assumingMemoryBound(to: UInt32.self))
     }
 
+    func finishedDepthWords() -> UnsafePointer<UInt32> {
+        _ = finishedPixelWords()
+        return UnsafePointer(depthBuffer.contents().assumingMemoryBound(to: UInt32.self))
+    }
+
     private func noteCompletion(of command: MTLCommandBuffer) {
         guard command.status == .error else { return }
         failedBatchCount += 1
@@ -150,14 +159,16 @@ final class ExpressGraphicsMetalRenderer {
     @discardableResult
     func draw(_ kind: Kind, left: Int, bottom: Int, right: Int, top: Int, source: UInt32, writeMask: UInt32,
               rasterOperation: UInt32, clip: [UInt32] = [], stipple: [UInt32] = [], tile: [UInt32] = [],
-              data: [UInt32] = [], parameters: [UInt32] = [], style: UInt32 = 0) -> Bool {
+              data: [UInt32] = [], parameters: [UInt32] = [], style: UInt32 = 0,
+              depthStyle: [UInt32] = [], depthPlane: [UInt32] = []) -> Bool {
         let left = max(left, 0), bottom = max(bottom, 0)
         let right = min(right, Self.width), top = min(top, Self.height)
-        guard left < right, bottom < top, writeMask != 0 else { return false }
+        guard left < right, bottom < top, writeMask != 0 || !depthStyle.isEmpty else { return false }
         let coveredTiles = ((right - 1) / Self.tileSize - left / Self.tileSize + 1)
             * ((top - 1) / Self.tileSize - bottom / Self.tileSize + 1)
-        reserve(records: 1, data: clip.count + stipple.count + tile.count + data.count, entries: coveredTiles)
+        reserve(records: 1, data: clip.count + stipple.count + tile.count + depthStyle.count + data.count, entries: coveredTiles)
         let clipOffset = keptOffset(0, clip), stippleOffset = keptOffset(1, stipple), tileOffset = keptOffset(2, tile)
+        let depthOffset = keptOffset(3, depthStyle)
         let dataOffset = tile.isEmpty ? append(data) : tileOffset
         let batch = batches[batchIndex]
         let record = batch.words(batch.records) + recordCount * Self.recordWordCount
@@ -166,7 +177,8 @@ final class ExpressGraphicsMetalRenderer {
         record[5] = source; record[6] = writeMask; record[7] = rasterOperation & 0xf
         record[8] = clipOffset; record[9] = stippleOffset; record[10] = dataOffset
         for index in 0..<9 { record[11 + index] = index < parameters.count ? parameters[index] : 0 }
-        record[20] = style
+        record[20] = style; record[21] = depthOffset
+        for index in 0..<7 { record[22 + index] = index < depthPlane.count ? depthPlane[index] : 0 }
         recordCount += 1
         recordedPrimitiveCount += 1
         plannedEntryCount += coveredTiles
@@ -176,13 +188,15 @@ final class ExpressGraphicsMetalRenderer {
     /// One pixel. Pixels that arrive from left to right in the same state
     /// share a record.
     func drawPixel(x: Int, y: Int, source: UInt32, writeMask: UInt32, rasterOperation: UInt32, clip: [UInt32],
-                   style: UInt32 = 0) {
-        guard x >= 0, x < Self.width, y >= 0, y < Self.height, writeMask != 0 else { return }
+                   style: UInt32 = 0, depthStyle: [UInt32] = [], depthPlane: [UInt32] = []) {
+        guard x >= 0, x < Self.width, y >= 0, y < Self.height, writeMask != 0 || !depthStyle.isEmpty else { return }
         if recordCount > firstRecordOfList, dataCount < Self.dataCapacity, plannedEntryCount < Self.entryCapacity {
             let batch = batches[batchIndex]
             let last = batch.words(batch.records) + (recordCount - 1) * Self.recordWordCount
             if last[0] == Kind.sourceRun.rawValue, last[3] == UInt32(x), last[2] == UInt32(y), last[6] == writeMask, last[20] == style,
                last[7] == rasterOperation & 0xf, last[8] == (clip.isEmpty ? Self.none : kept[0].offset),
+               last[21] == (depthStyle.isEmpty ? Self.none : kept[3].offset), depthStyle.isEmpty || kept[3].words == depthStyle,
+               depthPlane.indices.allSatisfy({ last[22 + $0] == depthPlane[$0] }),
                clip.isEmpty || kept[0].words == clip, Int(last[10] + last[3] - last[1]) == dataCount {
                 batch.words(batch.data)[dataCount] = source
                 dataCount += 1
@@ -192,7 +206,7 @@ final class ExpressGraphicsMetalRenderer {
             }
         }
         draw(.sourceRun, left: x, bottom: y, right: x + 1, top: y + 1, source: 0, writeMask: writeMask,
-             rasterOperation: rasterOperation, clip: clip, data: [source], style: style)
+             rasterOperation: rasterOperation, clip: clip, data: [source], style: style, depthStyle: depthStyle, depthPlane: depthPlane)
     }
 
     /// Copies the planes of the write mask between boxes that may overlap.
@@ -287,6 +301,7 @@ final class ExpressGraphicsMetalRenderer {
         encoder.setBuffer(batch.entries, offset: 0, index: 3)
         encoder.setBuffer(batch.tiles, offset: firstTile * 12, index: 4)
         encoder.setBuffer(paintedBuffer, offset: 0, index: 5)
+        encoder.setBuffer(depthBuffer, offset: 0, index: 6)
         let groupWidth = min(256, context.drawPipeline.maxTotalThreadsPerThreadgroup)
         encoder.dispatchThreads(MTLSize(width: (tileTableCount - firstTile) * Self.tileSize * Self.tileSize, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: groupWidth, height: 1, depth: 1))
@@ -330,7 +345,8 @@ final class ExpressGraphicsMetalRenderer {
         uint kind; int left, bottom, right, top;
         uint source, writeMask, operation, clip, stipple, data;
         int p[9];
-        uint style;
+        uint style, depthStyle;
+        float plane[7];
     };
 
     uint combine(uint operation, uint s, uint d) {
@@ -426,6 +442,46 @@ final class ExpressGraphicsMetalRenderer {
         }
     }
 
+    // Depth and stencil as in ExpressGraphicsDepthStyle; the words are its
+    // shaderWords.
+    bool compareDepth(uint function, int a, int b) {
+        return ((function & 1) != 0 && a < b) || ((function & 2) != 0 && a == b) || ((function & 4) != 0 && a > b);
+    }
+
+    uint stencilled(device const uint *d, uint operation, uint word) {
+        uint there = (word >> 20) & 15, result;
+        switch (operation) {
+        case 1: result = ~there & 15; break;
+        case 2: result = 0; break;
+        case 3: result = d[3]; break;
+        case 4: result = min(there + 1, 15u); break;
+        case 5: result = there == 0 ? 0 : there - 1; break;
+        default: result = there;
+        }
+        return (word & ~(d[9] << 20)) | (result & d[9]) << 20;
+    }
+
+    bool gr2Passes(device const uint *d, float depth, thread uint &word) {
+        int fresh = int(floor(depth));
+        if ((d[0] & 16) != 0) word = stencilled(d, 3, word);
+        if ((d[0] & 8) != 0) word = (word & ~d[2]) | (uint(fresh) & d[2]);
+        bool stencil = (d[0] & 2) != 0;
+        if (stencil && !compareDepth(d[4], int(d[3] & d[5]), int((word >> 20) & d[5]))) {
+            word = stencilled(d, d[6], word);
+            return false;
+        }
+        if ((d[0] & 1) != 0) {
+            int there = (d[0] & 32) != 0 ? int(word & 0xfffff) : int(word << 8) >> 8;
+            if (!compareDepth(d[1], fresh, there)) {
+                if (stencil) word = stencilled(d, d[7], word);
+                return false;
+            }
+            word = (word & ~d[2]) | (uint(fresh) & d[2]);
+        }
+        if (stencil) word = stencilled(d, d[8], word);
+        return true;
+    }
+
     bool stippleAllows(device const uint *stipple, int step) {
         return ((stipple[0] >> uint(((int(stipple[2]) + step) / int(stipple[1])) & 15)) & 1) != 0;
     }
@@ -471,8 +527,11 @@ final class ExpressGraphicsMetalRenderer {
             float center = float(y) + 0.5f, left = INFINITY, right = -INFINITY;
             for (int i = 0; i < r.p[0]; ++i) {
                 int j = i + 1 == r.p[0] ? 0 : i + 1;
-                float ax = v[i * 2], ay = v[i * 2 + 1], bx = v[j * 2], by = v[j * 2 + 1];
-                if (ay == by || center < min(ay, by) || center >= max(ay, by)) continue;
+                // From the lower end, as the software path.
+                bool rises = v[i * 2 + 1] <= v[j * 2 + 1];
+                device const float *a = v + (rises ? i : j) * 2, *b = v + (rises ? j : i) * 2;
+                float ax = a[0], ay = a[1], bx = b[0], by = b[1];
+                if (ay == by || center < ay || center >= by) continue;
                 float crossing = ax + (center - ay) * (bx - ax) / (by - ay);
                 left = min(left, crossing); right = max(right, crossing);
             }
@@ -486,7 +545,8 @@ final class ExpressGraphicsMetalRenderer {
             int count = 0;
             for (int i = 0; i < 3; ++i) {
                 device const float *a = v + i * 6, *b = v + (i == 2 ? 0 : i + 1) * 6;
-                if (a[1] == b[1] || center < min(a[1], b[1]) || center >= max(a[1], b[1])) continue;
+                if (a[1] > b[1]) { device const float *higher = a; a = b; b = higher; }
+                if (a[1] == b[1] || center < a[1] || center >= b[1]) continue;
                 float t = (center - a[1]) / (b[1] - a[1]);
                 float4 p = float4(a[2], a[3], a[4], a[5]), q = float4(b[2], b[3], b[4], b[5]);
                 crossing[count] = a[0] + (b[0] - a[0]) * t;
@@ -581,10 +641,12 @@ final class ExpressGraphicsMetalRenderer {
 
     kernel void gr2Draw(device uint *pixels [[buffer(0)]], device const Record *records [[buffer(1)]],
                         device const uint *data [[buffer(2)]], device const uint *entries [[buffer(3)]],
-                        device const uint *tiles [[buffer(4)]], device uchar *painted [[buffer(5)]], uint thread_index [[thread_position_in_grid]]) {
+                        device const uint *tiles [[buffer(4)]], device uchar *painted [[buffer(5)]],
+                        device uint *depths [[buffer(6)]], uint thread_index [[thread_position_in_grid]]) {
         device const uint *tile = tiles + (thread_index / 1024) * 3;
         int x = int(tile[0] % 40 * 32 + thread_index % 32), y = int(tile[0] / 40 * 32 + (thread_index % 1024) / 32);
-        uint index = uint(y) * 1280 + uint(x), pixel = pixels[index];
+        uint index = uint(y) * 1280 + uint(x), pixel = pixels[index], depth = 0;
+        bool usesDepth = false;
         for (uint entry = 0; entry < tile[2]; ++entry) {
             device const Record &r = records[entries[tile[1] + entry]];
             if (x < r.left || x >= r.right || y < r.bottom || y >= r.top) continue;
@@ -596,11 +658,22 @@ final class ExpressGraphicsMetalRenderer {
                 uint row = uint(y - int(stipple[1])) & 31, column = uint(x - int(stipple[0])) & 31;
                 if ((stipple[2 + row] & (0x80000000u >> column)) == 0) continue;
             }
+            if (r.depthStyle != ~0u) {
+                if (!usesDepth) { depth = depths[index]; usesDepth = true; }
+                device const uint *d = data + r.depthStyle;
+                float at = r.plane[2] + (float(x) + 0.5f - r.plane[0]) * r.plane[3] + (float(y) + 0.5f - r.plane[1]) * r.plane[4];
+                if (!gr2Passes(d, min(r.plane[6], max(r.plane[5], at)), depth)) continue;
+                if ((d[0] & 4) != 0) {
+                    uint planes = r.style != 0 ? gr2Finished(r.style, source, depth, x, y) : source;
+                    depth = (depth & ~d[2]) | (combine(r.operation, planes, depth) & d[2]);
+                }
+            }
             if (r.style != 0) source = gr2Finished(r.style, source, pixel, x, y);
             pixel = (pixel & ~r.writeMask) | (combine(r.operation, source, pixel) & r.writeMask);
             if ((r.writeMask & 0xffffff) != 0) painted[index] = 1;
         }
         pixels[index] = pixel;
+        if (usesDepth) depths[index] = depth;
     }
 
     // Source x, y; destination x, y; width, height; write mask.

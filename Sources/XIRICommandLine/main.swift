@@ -59,6 +59,7 @@ usage: xiri [options]
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
                          IRIS GL and OpenGL programs draw.
                          IRIX must be installed with the board fitted
+  --xs24z                the same board with its Z-buffer option: depth and stencil are tested on the board
   --software-render      with --xs24, draw on the CPU instead of with Metal
   --xs24-probe           trace of GR2 accesses without a window, stopping at the first unsupported one;
                          prints the first 4096 from the PROM and the first 4096 from later software;
@@ -190,6 +191,7 @@ while !commandLineArguments.isEmpty {
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
     case "--xs24": configuration.usesExperimentalXS24 = true
+    case "--xs24z": configuration.usesExperimentalXS24 = true; configuration.hasDepthPlanes = true
     case "--software-render": configuration.usesMetalRenderer = false
     case "--xs24-probe": configuration.usesExperimentalXS24 = true; runsXS24Probe = true
     case "--trace-bus": configuration.tracesUnclaimedBusAccesses = true
@@ -289,7 +291,7 @@ machine.audioSystem.outputFrameHandler = { left, right, sampleRate in
     audioRecorder?.append(left: left, right: right, sampleRate: sampleRate)
 }
 if let graphics = machine.expressGraphics, !runsXS24Probe {
-    FileHandle.standardError.write("xiri: experimental XS24 board, drawing with \(graphics.drawsWithMetal ? "Metal" : "the CPU")\n".data(using: .utf8)!)
+    FileHandle.standardError.write("xiri: experimental \(configuration.hasDepthPlanes ? "XS24Z" : "XS24") board, drawing with \(graphics.drawsWithMetal ? "Metal" : "the CPU")\n".data(using: .utf8)!)
     // Without the probe the run goes on; say what the board could not answer.
     var reportedAccessCount = 0
     graphics.registerAccessHandler = { [weak machine] access in

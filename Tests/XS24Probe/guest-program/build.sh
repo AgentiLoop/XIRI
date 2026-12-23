@@ -13,7 +13,9 @@ if [[ -z $LLD ]]; then
   LLD=$(print $rust/lib/rustlib/*/bin/gcc-ld/ld.lld)
 fi
 GL=(winopen RGBmode gconfig clear prefposition noborder foreground finish ortho cpack bgncurve endcurve nurbscurve bgnsurface
-    endsurface nurbssurface setnurbsproperty lmdef lmbind lmcolor mmode loadmatrix bgntrim endtrim pwlcurve)
+    endsurface nurbssurface setnurbsproperty lmdef lmbind lmcolor mmode loadmatrix bgntrim endtrim pwlcurve
+    zbuffer zclear czclear zfunction lsetdepth viewport stensize stencil swritemask sclear wmpack zdraw frontbuffer zsource rectcopy
+    bgnpolygon endpolygon v3f bgnline endline getgdesc lrectread)
 LIBC=(exit sleep printf fflush open ioctl atoi perror)
 cc=($CLANG --target=mips-linux-gnu -mips2 -mabi=32)
 stub() { print .text; for f in $@; do print ".globl $f\n.type $f,@function\n$f: nop"; done }

@@ -66,8 +66,11 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
     }
 
     /// Without Metal, or when asked not to use it, pixels are drawn in software.
-    public init(usesMetalRenderer: Bool = true) {
-        frameBuffer = ExpressGraphicsFrameBuffer(renderer: usesMetalRenderer ? ExpressGraphicsMetalRenderer() : nil)
+    /// The Z option adds depth and stencil planes; IRIX finds it by a bit of RD1.
+    public init(usesMetalRenderer: Bool = true, hasDepthPlanes: Bool = false) {
+        frameBuffer = ExpressGraphicsFrameBuffer(
+            renderer: usesMetalRenderer ? ExpressGraphicsMetalRenderer(hasDepthPlanes: hasDepthPlanes) : nil, hasDepthPlanes: hasDepthPlanes)
+        geometryCommandInterpreter.hasDepthPlanes = hasDepthPlanes
     }
 
     public var drawsWithMetal: Bool { frameBuffer.renderer != nil }
@@ -147,7 +150,7 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         if byteCount == 1 || byteCount == 4 {
             switch offset {
             case 0x0006_c000: return 0x0b // Board revision 4, monitor code 0.
-            case 0x0006_c004: return 0x12 // Backend revision 1, 24 planes, no Z.
+            case 0x0006_c004: return frameBuffer.hasDepthPlanes ? 0x32 : 0x12 // Backend revision 1, 24 planes.
             default: break
             }
         }

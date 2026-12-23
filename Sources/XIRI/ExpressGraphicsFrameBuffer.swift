@@ -16,9 +16,14 @@ struct ExpressGraphicsFrameBuffer {
     /// drawn in software.
     let renderer: ExpressGraphicsMetalRenderer?
     private var softwarePixelWords: [UInt32]
+    /// The planes of the Z option, see ExpressGraphicsDepthPlanes.swift.
+    let hasDepthPlanes: Bool
+    private var softwareDepthWords: [UInt32]
 
-    init(renderer: ExpressGraphicsMetalRenderer? = nil) {
+    init(renderer: ExpressGraphicsMetalRenderer? = nil, hasDepthPlanes: Bool = false) {
         self.renderer = renderer
+        self.hasDepthPlanes = hasDepthPlanes
+        softwareDepthWords = renderer == nil && hasDepthPlanes ? [UInt32](repeating: 0, count: Self.width * Self.height) : []
         softwarePixelWords = renderer == nil ? [UInt32](repeating: 0, count: Self.width * Self.height) : []
     }
 
@@ -37,6 +42,18 @@ struct ExpressGraphicsFrameBuffer {
         precondition((0..<Self.width * Self.height).contains(index))
         return renderer.finishedPixelWords()[index]
     }
+
+    /// Zero without the Z option.
+    func depthWord(x: Int, y: Int) -> UInt32 {
+        let index = y * Self.width + x
+        guard hasDepthPlanes else { return 0 }
+        guard let renderer else { return softwareDepthWords[index] }
+        precondition((0..<Self.width * Self.height).contains(index))
+        return renderer.finishedDepthWords()[index]
+    }
+
+    /// Software path only.
+    mutating func storeDepthWord(_ word: UInt32, x: Int, bottomUpY: Int) { softwareDepthWords[bottomUpY * Self.width + x] = word }
 
     /// Stores into the 24 pixel planes of every pixel of an inclusive box.
     /// The box is clipped to the screen; the other planes are kept.
