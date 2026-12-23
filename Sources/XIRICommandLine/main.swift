@@ -53,6 +53,9 @@ usage: xiri [options]
                          this Mac: gateway 10.0.2.2 (the Mac itself), name server 10.0.2.3, guest 10.0.2.15
   --netboot <folder or image>  boot the guest over the network from the files of a folder, or of
                          an SGI disk or CD image; IRIX can install itself that way too
+  --diskless <image>     run without a disk: IRIX starts over the network from this installed disk image,
+                         which is only read. What the machine changes goes to a folder beside it
+  --diskless-changes <folder>  another folder for that; machines that share an image need one each
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
   --no-graphics          remove the Entry graphics board, as in SGI's Indigo server; the console is then on
                          serial port 1, this terminal
@@ -91,6 +94,7 @@ var playsSound = true
 var soundInputName: String?
 var hasNetwork = true
 var networkBootPath: String?
+var disklessImagePath: String?, disklessChangesPath: String?
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
@@ -178,6 +182,8 @@ while !commandLineArguments.isEmpty {
     case "--window": showsWindow = true
     case "--no-network": hasNetwork = false
     case "--netboot": networkBootPath = nextValue()
+    case "--diskless": disklessImagePath = nextValue()
+    case "--diskless-changes": disklessChangesPath = nextValue()
     case "--forward":
         let ports = nextValue().split(separator: ":").map { UInt16($0) }
         guard ports.count == 2, let hostPort = ports[0], let guestPort = ports[1] else {
@@ -223,7 +229,46 @@ if runsXS24Probe {
     FileHandle.standardError.write("xiri: GR2 access probe; stops at the first unsupported access\n".data(using: .utf8)!)
 }
 
+/// The files of a machine without a disk, and its PROM settings if none are named.
+var disklessTree: DisklessFileTree?
+if let disklessImagePath {
+    let changesPath = disklessChangesPath ?? disklessImagePath + ".changes"
+    guard hasNetwork, configuration.bootPROMImagePath != nil else {
+        FileHandle.standardError.write("xiri: --diskless needs --prom and the network\n".data(using: .utf8)!)
+        exit(2)
+    }
+    do {
+        let tree = try DisklessFileTree(imagePath: disklessImagePath, changesFolder: changesPath)
+        if tree.isNew, tree.imageWasNotUnmounted {
+            FileHandle.standardError.write("xiri: \(disklessImagePath) was not shut down properly; its newest files may be damaged\n".data(using: .utf8)!)
+        }
+        disklessTree = tree
+    } catch {
+        FileHandle.standardError.write("xiri: --diskless: \(error)\n".data(using: .utf8)!)
+        exit(1)
+    }
+    if let path = configuration.nonvolatileMemoryImagePath {
+        if !DisklessFileTree.startsDiskless(nonvolatileMemory: [UInt8](FileManager.default.contents(atPath: path) ?? Data())) {
+            FileHandle.standardError.write("""
+                xiri: \(path) is not set up for a machine without a disk. Leave out --nvram for one that is,
+                xiri: or enter in the PROM's command monitor, and restart:
+                xiri:   setenv diskless 1
+                xiri:   setenv SystemPartition bootp()10.0.2.2:
+                xiri:   setenv OSLoader unix
 
+                """.data(using: .utf8)!)
+        }
+    } else {
+        let path = changesPath + "/nvram"
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: Data(DisklessFileTree.nonvolatileMemory(hasGraphics: configuration.hasEntryGraphics)))
+        }
+        configuration.nonvolatileMemoryImagePath = path
+    }
+} else if disklessChangesPath != nil {
+    FileHandle.standardError.write("xiri: --diskless-changes goes with --diskless\n".data(using: .utf8)!)
+    exit(2)
+}
 
 let machine: IndigoMachine
 do {
@@ -241,7 +286,12 @@ if hasNetwork {
             exit(1)
         }
     }
-    let network = UserModeNetwork(forwards: networkForwards, bootSource: bootSource) { text in
+    var fileServer: NetworkFileServer?
+    if let disklessTree {
+        bootSource = bootSource ?? disklessTree
+        fileServer = NetworkFileServer(tree: disklessTree) { FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!) }
+    }
+    let network = UserModeNetwork(forwards: networkForwards, bootSource: bootSource, fileServer: fileServer) { text in
         FileHandle.standardError.write("xiri: network boot: \(text)\n".data(using: .utf8)!)
     }
     guard let network else {
@@ -368,7 +418,11 @@ if let graphics = machine.expressGraphics, runsXS24Probe {
         }
     }
 }
-let standardOutput = FileHandle.standardOutput
+// A reader that goes away must not end the program without a word.
+signal(SIGPIPE, SIG_IGN)
+func writeConsole(_ bytes: [UInt8]) {
+    do { try FileHandle.standardOutput.write(contentsOf: Data(bytes)) } catch { machine.requestStop(reason: "nobody reads the console output") }
+}
 var pendingOutput = [UInt8]()
 var recentConsoleText = [UInt8]()
 machine.consoleSerialChannel.transmittedByteHandler = { byte in
@@ -384,11 +438,11 @@ machine.consoleSerialChannel.transmittedByteHandler = { byte in
         }
     }
     if byte == 0x0a || pendingOutput.count >= 256 {
-        standardOutput.write(Data(pendingOutput)); pendingOutput.removeAll(keepingCapacity: true)
+        writeConsole(pendingOutput); pendingOutput.removeAll(keepingCapacity: true)
     }
 }
 func flushConsoleOutput() {
-    if !pendingOutput.isEmpty { standardOutput.write(Data(pendingOutput)); pendingOutput.removeAll(keepingCapacity: true) }
+    if !pendingOutput.isEmpty { writeConsole(pendingOutput); pendingOutput.removeAll(keepingCapacity: true) }
 }
 
 do {

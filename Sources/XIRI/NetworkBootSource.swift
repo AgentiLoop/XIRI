@@ -111,7 +111,7 @@ final class FolderBootSource: NetworkBootSource {
 /// lead to blocks full of extents. Layout from <sys/fs/efs_*.h> of IRIX.
 final class ExtentFileSystemBootSource: NetworkBootSource {
     private struct Extent { let block: Int, length: Int, fileBlock: Int }
-    private struct Inode { let mode: UInt16, size: Int, modificationTime: Int, extents: [Extent], inlineBytes: [UInt8] }
+    private struct Inode { let mode: UInt16, size: Int, modificationTime: Int, extents: [Extent], inlineBytes: [UInt8], bytes: [UInt8] }
 
     private final class File: NetworkBootFile {
         let source: ExtentFileSystemBootSource, extents: [Extent], size: Int
@@ -134,6 +134,8 @@ final class ExtentFileSystemBootSource: NetworkBootSource {
 
     private let image: HostFile
     private var firstBlock = 0
+    /// Tells one state of the file system from another; false after a crash.
+    private(set) var superBlock = [UInt8](), wasUnmounted = true
     private var firstGroup = 0, blocksInGroup = 0, inodeBlocksInGroup = 0, groupCount = 0
 
     init?(path: String) {
@@ -155,6 +157,7 @@ final class ExtentFileSystemBootSource: NetworkBootSource {
             (inodeBlocksInGroup, groupCount) = (Self.number(block, 12, 2), Self.number(block, 18, 2))
             guard inodeBlocksInGroup > 0, blocksInGroup >= inodeBlocksInGroup, groupCount > 0,
                   let root = inode(2), root.mode >> 12 == 4 else { continue }
+            (superBlock, wasUnmounted) = (block, Self.number(block, 20, 2) == 0)
             return
         }
         return nil
@@ -185,7 +188,7 @@ final class ExtentFileSystemBootSource: NetworkBootSource {
             extents = Array(leading.flatMap { Self.extents(image.read(at: (firstBlock + $0.block) * 512, count: $0.length * 512)) }.prefix(count))
         }
         return Inode(mode: UInt16(Self.number(bytes, 0, 2)), size: Self.number(bytes, 8, 4), modificationTime: Self.number(bytes, 16, 4),
-                     extents: extents, inlineBytes: count == 0 ? Array(bytes[32...]) : [])
+                     extents: extents, inlineBytes: count == 0 ? Array(bytes[32...]) : [], bytes: bytes)
     }
 
     private func contents(_ inode: Inode) -> [UInt8] { File(source: self, extents: inode.extents, size: inode.size).read(at: 0, count: inode.size) }
@@ -202,6 +205,37 @@ final class ExtentFileSystemBootSource: NetworkBootSource {
             }
         }
         return result
+    }
+
+    // MARK: By inode number
+
+    struct Attributes {
+        var mode: UInt16, linkCount: Int, user: UInt32, group: UInt32, size: Int
+        var accessTime: Int, modificationTime: Int, changeTime: Int
+        /// As NFS sends it: eight bits each, or IRIX's fourteen and eighteen.
+        var device: UInt32
+    }
+
+    func attributes(ofInode index: Int) -> Attributes? {
+        guard let inode = inode(index), inode.mode != 0 else { return nil }
+        let old = Self.number(inode.bytes, 32, 2), kind = inode.mode >> 12
+        let device = kind != 2 && kind != 6 ? 0 : old == 0xffff ? Self.number(inode.bytes, 36, 4) : old
+        return Attributes(mode: inode.mode, linkCount: Self.number(inode.bytes, 2, 2), user: UInt32(Self.number(inode.bytes, 4, 2)),
+                          group: UInt32(Self.number(inode.bytes, 6, 2)), size: kind == 2 || kind == 6 ? 0 : inode.size,
+                          accessTime: Self.number(inode.bytes, 12, 4), modificationTime: inode.modificationTime,
+                          changeTime: Self.number(inode.bytes, 20, 4), device: UInt32(device))
+    }
+
+    /// With "." and "..".
+    func directoryEntries(ofInode index: Int) -> [String: Int]? { inode(index).flatMap { $0.mode >> 12 == 4 ? directory($0) : nil } }
+
+    func linkTarget(ofInode index: Int) -> [UInt8]? {
+        guard let inode = inode(index), inode.mode >> 12 == 10, inode.size <= 4096 else { return nil }
+        return inode.extents.isEmpty ? Array(inode.inlineBytes.prefix(inode.size)) : contents(inode)
+    }
+
+    func file(ofInode index: Int) -> NetworkBootFile? {
+        inode(index).flatMap { $0.mode >> 12 == 8 ? File(source: self, extents: $0.extents, size: $0.size) : nil }
     }
 
     /// Follows links, up to a number of them.

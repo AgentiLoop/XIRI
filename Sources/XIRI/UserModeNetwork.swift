@@ -84,6 +84,7 @@ public final class UserModeNetwork: EthernetLink {
     private var listeners = [(descriptor: Int32, guestPort: UInt16)]()
     private let hostNameServer: IPv4Address?
     private var bootServer: NetworkBootServer?
+    private let fileServer: NetworkFileServer?
     /// Work for the network's thread, from others.
     private var requests = [() -> Void]()
     private var nextPort: UInt16 = 49152
@@ -91,8 +92,10 @@ public final class UserModeNetwork: EthernetLink {
 
     /// Nil when a forwarded port is taken; `errno` says why.
     public init?(forwards: [Forward] = [], nameServer: IPv4Address? = nil, bootSource: NetworkBootSource? = nil,
+                 fileServer: NetworkFileServer? = nil,
                  bootReport: @escaping (String) -> Void = { _ in }) {
         hostNameServer = nameServer ?? Self.systemNameServer()
+        self.fileServer = fileServer
         bootServer = bootSource.map {
             NetworkBootServer(source: $0, address: Self.gateway, nameServer: Self.nameServer, defaultGuest: Self.defaultGuest, report: bootReport)
         }
@@ -269,13 +272,15 @@ public final class UserModeNetwork: EthernetLink {
         let headerLength = Int(bytes[0] & 15) * 4, length = Int(Self.half(bytes, 2))
         guard headerLength >= 20, length >= headerLength, length <= bytes.count, Self.checksum(bytes[0..<headerLength]) == 0 else { return }
         let source = IPv4Address(Self.word(bytes, 12)), destination = IPv4Address(Self.word(bytes, 16))
+        // Later fragments have data where the ports would be.
+        let hasPorts = Self.half(bytes, 6) & 0x1fff == 0 && length >= headerLength + 8
         // Broadcasts and multicasts end here, a routing daemon's after a look.
-        if isGroup, bytes[9] == 17, length >= headerLength + 8, Self.half(bytes, headerLength + 2) == 520, source.value != 0 {
+        if isGroup, bytes[9] == 17, hasPorts, Self.half(bytes, headerLength + 2) == 520, source.value != 0 {
             guestHardwareAddress = hardwareSource
             guestAddress = source
             announcementTime = Self.now
         }
-        if bootServer != nil, bytes[9] == 17, isGroup || destination == Self.gateway, length >= headerLength + 8,
+        if bootServer != nil, bytes[9] == 17, isGroup || destination == Self.gateway, hasPorts,
            Self.half(bytes, headerLength + 2) == 67 {
             receiveBootRequest(Array(bytes[(headerLength + 8)..<length]))
             return
@@ -405,8 +410,11 @@ public final class UserModeNetwork: EthernetLink {
     private func receiveBootRequest(_ request: [UInt8]) {
         guard let (reply, guest, hardwareAddress) = bootServer?.answer(toBootRequest: request) else { return }
         guestHardwareAddress = hardwareAddress
-        guestAddress = guest
+        // The PROM takes packets only for the address it has so far.
+        let claimed = IPv4Address(Self.word(request, 12))
+        guestAddress = claimed.value == 0 ? guest : claimed
         sendDatagram(from: Self.gateway, 67, to: 68, reply)
+        guestAddress = guest
     }
 
     /// A connection to the remote shell: a pair of sockets, one end treated
@@ -464,6 +472,12 @@ public final class UserModeNetwork: EthernetLink {
         if packet.destination == Self.gateway, bootServer?.serves(port: destinationPort) == true {
             if let answer = bootServer!.receive(Array(payload[8..<length]), from: port, to: destinationPort, now: Self.now) {
                 sendDatagram(from: Self.gateway, answer.port, to: port, answer.content)
+            }
+            return
+        }
+        if packet.destination == Self.gateway, let fileServer, fileServer.serves(port: destinationPort) {
+            if let answer = fileServer.answer(Array(payload[8..<length]), from: port, to: destinationPort) {
+                sendDatagram(from: Self.gateway, destinationPort, to: port, answer)
             }
             return
         }
@@ -576,22 +590,24 @@ public final class UserModeNetwork: EthernetLink {
     private func openHostConnection(to address: IPv4Address, port: UInt16) -> Int32? {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return nil }
-        Self.prepareStream(descriptor)
+        guard Self.prepareStream(descriptor) else { close(descriptor); return nil }
         let result = Self.withSocketAddress(address, port) { connect(descriptor, $0, $1) }
         guard result == 0 || errno == EINPROGRESS else { close(descriptor); return nil }
         return descriptor
     }
 
-    private static func prepareStream(_ descriptor: Int32) {
+    /// False for a connection that was reset already. Writing to it would end
+    /// the program: macOS no longer takes the option that prevents that.
+    private static func prepareStream(_ descriptor: Int32) -> Bool {
         makeNonblocking(descriptor)
         var yes: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout<Int32>.size))
+        return setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size)) == 0
     }
 
     private func acceptConnection(_ listener: (descriptor: Int32, guestPort: UInt16)) {
         while case let descriptor = accept(listener.descriptor, nil, nil), descriptor >= 0 {
-            Self.prepareStream(descriptor)
+            guard Self.prepareStream(descriptor) else { close(descriptor); continue }
             openToGuest(Connection(key: unusedKey(guestPort: listener.guestPort, address: Self.gateway), descriptor: descriptor, opensToGuest: true))
         }
     }

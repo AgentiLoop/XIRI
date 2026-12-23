@@ -263,6 +263,32 @@ final class UserModeNetworkTests: XCTestCase {
         XCTAssertEqual(String(decoding: buffer[0..<7], as: UTF8.self), "login: ")
     }
 
+    /// Writing to a connection that was reset before it was accepted raises
+    /// SIGPIPE, which would end this program.
+    func testAForwardedConnectionResetAtOnceDoesNoHarm() throws {
+        let probe = hostSocket(SOCK_STREAM)
+        close(probe.descriptor)
+        descriptors.removeLast()
+        network.stop()
+        network = try XCTUnwrap(UserModeNetwork(forwards: [.init(hostPort: probe.port, guestPort: 23)]))
+        arrive()
+        for _ in 0..<40 {
+            let client = hostSocket(SOCK_STREAM, port: probe.port)
+            var reset = linger(l_onoff: 1, l_linger: 0)
+            setsockopt(client.descriptor, SOL_SOCKET, SO_LINGER, &reset, socklen_t(MemoryLayout<linger>.size))
+            close(client.descriptor)
+            descriptors.removeLast()
+            while let opening = nextSegment(within: 0.02) {
+                guard opening.flags == 2 else { continue }
+                sendSegment(from: 23, to: gateway, opening.sourcePort, 5000, opening.sequence &+ 1, 0x12)
+                for part in 0..<3 as Range<UInt32> { sendSegment(from: 23, to: gateway, opening.sourcePort, 5001 + part * 6, opening.sequence &+ 1, 0x18, Array("login:".utf8)) }
+            }
+        }
+        let client = hostSocket(SOCK_STREAM, port: probe.port)
+        _ = client
+        XCTAssertEqual(try XCTUnwrap(nextSegment()).flags, 2, "still at work")
+    }
+
     // MARK: Booting
 
     private func startBootNetwork(fileSize: Int) throws -> [UInt8] {
@@ -302,6 +328,33 @@ final class UserModeNetworkTests: XCTestCase {
             if block.count < 524 { break }
         }
         XCTAssertEqual(received, bytes)
+    }
+
+    /// The PROM takes packets only for the address it has; and a fragment's
+    /// data that looks like the boot server's port is still data.
+    func testFactoryAddressAndFragmentsThatLookLikeABootRequest() throws {
+        _ = try startBootNetwork(fileSize: 10)
+        arrive()
+        let host = hostSocket(SOCK_DGRAM)
+        var content = [UInt8](repeating: 0, count: 4000)
+        for index in stride(from: 1, to: content.count, by: 2) { content[index] = 67 }
+        let datagram = half(900) + half(Int(host.port)) + half(8 + content.count) + [0, 0] + content
+        for offset in stride(from: 0, to: datagram.count, by: 1480) {
+            let end = min(datagram.count, offset + 1480)
+            sendPacket(17, to: gateway, Array(datagram[offset..<end]), flagsAndOffset: offset / 8 | (end < datagram.count ? 0x2000 : 0), identification: 77)
+        }
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        XCTAssertEqual(recv(host.descriptor, &buffer, buffer.count, 0), 4000)
+        var request = [UInt8](repeating: 0, count: 300)
+        request.replaceSubrange(0..<4, with: [1, 1, 6, 0])
+        request.replaceSubrange(12..<16, with: [192, 0, 2, 1])
+        request.replaceSubrange(28..<34, with: guestHardware)
+        sendPacket(17, to: gateway, half(68) + half(67) + half(308) + [0, 0] + request)
+        let deadline = Date().addingTimeInterval(5)
+        var frame: [UInt8]?
+        while frame == nil, Date() < deadline { frame = network.receiveFrame(); if frame == nil { usleep(500) } }
+        XCTAssertEqual(try XCTUnwrap(frame)[30..<34], [192, 0, 2, 1])
+        XCTAssertEqual(try XCTUnwrap(frame)[58..<62], guest[...], "the address it is given")
     }
 
     /// As inst does it: rcmd with an error connection, a shell, a long dd, and

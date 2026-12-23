@@ -156,7 +156,23 @@ Connections *to* the guest need a forwarded port. `--forward 2323:23` lets `teln
 
 **Boot one file:** in the PROM's command monitor, `boot -f bootp()unix root=dks0d1s0` loads `unix` from the root of the folder; `boot -f bootp()/dist/sa(sashARCS)` starts the standalone shell from a CD. In IRIX, `tftp 10.0.2.2` and `rsh 10.0.2.2 ls -l /` reach the same files.
 
-Everything is read-only. No program of the Mac runs for the guest: the remote shell knows `ls`, `dd`, `cat` and `echo`, carries them out itself, and follows links only inside the folder. Not included: diskless workstations, which need an NFS server.
+Everything is read-only. No program of the Mac runs for the guest: the remote shell knows `ls`, `dd`, `cat` and `echo`, carries them out itself, and follows links only inside the folder.
+
+### Without a disk
+
+`--diskless` runs an Indigo that has no disk at all. IRIX starts over the network from an installed disk image, as SGI's diskless workstations did from a server:
+
+```sh
+.build/release/xiri --prom /path/to/ip20prom.bin --diskless /path/to/irix.img --video --window
+```
+
+- **The image is only read.** What the machine changes goes to a folder beside it, `irix.img.changes`, and is there again at the next start. Delete the folder to begin anew.
+- **Several machines can share one image** at the same time. Give each a folder: `--diskless-changes /path/to/second`.
+- **No setup:** a new machine gets its own NVRAM in that folder, already set to start over the network, and the address 10.0.2.15. With `--nvram` the PROM's settings are yours; XIRI says which it needs.
+- The image needs an IRIX with `/usr` on the root file system, installed for the graphics board you use. Shut IRIX down properly before using its disk this way. Once the image has been changed, by starting IRIX from it for example, a folder made for its old state is refused.
+
+The kernel of IRIX 5.3 has the client side built in; the NFS product is not needed. XIRI answers its bootparams, mount and NFS version 2 calls and provides 128 MB of paging space. File locks work within the machine. If XIRI is stopped without a shutdown, files are as they were last written; there is no `fsck`.
+
 
 Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
 
@@ -174,6 +190,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--control /path/to/control.txt` | Consume appended control commands |
 | `--forward 2323:23` | Lead a TCP port of this Mac to the guest |
 | `--netboot /path/to/folder-or-image` | Boot or install the guest over the network |
+| `--diskless /path/to/irix.img` | Run without a disk, from an image that is only read |
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
