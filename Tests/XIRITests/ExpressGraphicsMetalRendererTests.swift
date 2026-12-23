@@ -85,7 +85,12 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
         switch number(0...11) {
         case 0: send(304, [0, x, y, x &+ number(-3...300), y &+ number(-3...200)])
         case 1: send(305, [0, number(0...1279), number(0...1023), number(0...400)])
-        case 2: send([301, 345][Int(number(0...1))], [0, x, y, x &+ number(-200...200), y &+ number(-200...200)])
+        case 2:
+            send([301, 345][Int(number(0...1))], [0, x, y, x &+ number(-200...200), y &+ number(-200...200)])
+            send(354, [0, number(0...0xffff), x, y, x &+ number(-200...200), y &+ number(-200...200)])
+            let dx = number(-200...200), dy = number(-200...200), longer = max(abs(Int32(bitPattern: dx)), abs(Int32(bitPattern: dy)))
+            send(307, [0, x, y, number(0...Int(2 * longer)), dx, dy, number(0...Int(longer) + 1)])
+            send(303, [0, x, y])
         case 3:
             var points: [UInt32] = [0]
             for _ in 0..<5 { points += [number(-20...1300), number(-20...1040)] }

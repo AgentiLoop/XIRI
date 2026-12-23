@@ -172,6 +172,83 @@ final class ExpressGraphicsWindowSystemTests: XCTestCase {
         XCTAssertTrue(faults.isEmpty)
     }
 
+    func testShortPointListsAndSegmentsOfLargerBoards() throws {
+        try select(mode: 0x1009, foreground: 0x21, planeMask: 0xff)
+        try send(303, [0])
+        try data([7, 8, 9, 10, 1280, 1024])
+        try send(355, [0])
+        try data([20, 5, 23, 5])
+        try send(356, [0])
+        try data([20, 6, 23, 6])
+        try send(490, [0])
+        XCTAssertEqual([pixel(7, 8), pixel(9, 10)], [0x21, 0x21])
+        XCTAssertEqual((19...24).map { pixel($0, 5) }, [0, 0x21, 0x21, 0x21, 0, 0])
+        XCTAssertEqual((19...24).map { pixel($0, 6) }, [0, 0x21, 0x21, 0x21, 0x21, 0])
+        XCTAssertEqual(changedPixelCount, 2 + 3 + 4)
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    /// Halfway between two pixels a line steps sideways, in every direction.
+    func testLinesStepAtTheHalfwayPoint() throws {
+        try select(mode: 0x1009, foreground: 0x21, planeMask: 0xff)
+        for (signX, signY) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] as [(Int32, Int32)] {
+            try send(300, [0])
+            try fillEverything(0)
+            try send(345, [0])
+            try data([50, 50, 50 + 4 * signX, 50 + 2 * signY, 80, 80, 80 + 2 * signX, 80 + 4 * signY])
+            try send(490, [0])
+            for (step, side) in [(0, 0), (1, 1), (2, 1), (3, 2), (4, 2)] {
+                XCTAssertEqual(pixel(50 + step * Int(signX), 50 + side * Int(signY)), 0x21)
+                XCTAssertEqual(pixel(80 + side * Int(signX), 80 + step * Int(signY)), 0x21)
+            }
+            XCTAssertEqual(changedPixelCount, 10)
+        }
+    }
+
+    private func fillEverything(_ color: UInt32) throws {
+        try select(mode: 0x1009, foreground: color, planeMask: 0xff)
+        try fill([[0, 0, 1280, 1024]])
+        try select(mode: 0x1009, foreground: 0x21, planeMask: 0xff)
+    }
+
+    /// The driver cuts a line at the edge of a window and sends the rest with
+    /// the error term there, reckoned as in its expSegmentSS. Together the
+    /// pieces are the whole line.
+    func testAClippedLineIsTheRestOfTheWholeOne() throws {
+        for (dx, dy) in [(37, 14), (-37, 14), (14, -37), (-20, -10), (30, 30), (25, 0), (0, -25), (40, 1)] {
+            let longer = max(abs(dx), abs(dy)), shorter = min(abs(dx), abs(dy)), isWide = abs(dx) > abs(dy)
+            try fillEverything(0)
+            try send(345, [0])
+            try data([200, 300, Int32(200 + dx), Int32(300 + dy)])
+            try send(490, [0])
+            let whole = graphics.frameBuffer.pixelWords
+            for cut in [1, 2, 9, longer / 2, longer] {
+                let side = (2 * cut * shorter + longer) / (2 * longer)
+                let x = 200 + (isWide ? cut : side) * dx.signum(), y = 300 + (isWide ? side : cut) * dy.signum()
+                let error = longer + side * 2 * longer - cut * 2 * shorter
+                try fillEverything(0)
+                try send(307, [0])
+                try data([200, 300, longer, dx, dy, cut, x, y, error, dx, dy, longer + 1 - cut, 0, 0, 0, 0, 0, 0].map { Int32($0) })
+                try send(490, [0])
+                XCTAssertEqual(graphics.frameBuffer.pixelWords, whole, "\(dx), \(dy) cut at \(cut)")
+            }
+        }
+        XCTAssertTrue(faults.isEmpty)
+    }
+
+    func testDashesStartInTheLowestBitAndStopBeforeTheLastPoint() throws {
+        try select(mode: 0x1009, foreground: 0x21, planeMask: 0xff)
+        try send(354, [0])
+        // To the right, upwards, and at a slant over the end of the pattern.
+        try data([0x0007, 100, 10, 120, 10, 0x000d, 200, 50, 200, 46, 0x8001, 300, 100, 318, 109, 0xffff, 0, 0, 0, 0])
+        try send(490, [0])
+        XCTAssertEqual((0...20).filter { pixel(100 + $0, 10) != 0 }, [0, 1, 2, 16, 17, 18])
+        XCTAssertEqual((0...4).filter { pixel(200, 50 - $0) != 0 }, [0, 2, 3])
+        XCTAssertEqual([pixel(300, 100), pixel(315, 108), pixel(316, 108)], [0x21, 0x21, 0x21])
+        XCTAssertEqual(changedPixelCount, 6 + 3 + 3)
+        XCTAssertTrue(faults.isEmpty)
+    }
+
     func testBitmapsDrawSetBitsInTheSetBitColour() throws {
         try select(mode: 0x1009, foreground: 0x55, planeMask: 0xff)
         try send(312, [7])
@@ -425,14 +502,13 @@ final class ExpressGraphicsWindowSystemTests: XCTestCase {
         try data([5, 5, 7, 6])
         XCTAssertEqual(faults.count, 4)
         faults.removeAll()
-        // The six words the X server sends at its start are kept, not acted on.
+        // The dashed line without length the X server sends at its start.
         let pixelsBefore = graphics.frameBuffer.pixelWords
         try send(354, [0, 0xffff, 0, 0, 0, 0])
-        XCTAssertEqual(graphics.windowSystemCommandInterpreter.lastUnidentifiedSetupWords, [0, 0xffff, 0, 0, 0, 0])
         XCTAssertEqual(graphics.frameBuffer.pixelWords, pixelsBefore)
         // Unassigned command words.
-        for command: UInt32 in [303, 306, 310, 329, 333, 339, 355, 356, 358] { try send(command, [0]) }
-        XCTAssertEqual(faults.count, 9)
+        for command: UInt32 in [306, 310, 329, 333, 339, 358] { try send(command, [0]) }
+        XCTAssertEqual(faults.count, 6)
     }
 
     func testWindowSystemPixelsReachTheScreenThroughTheirDisplayMode() throws {

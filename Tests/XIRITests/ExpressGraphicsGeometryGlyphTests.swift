@@ -95,6 +95,12 @@ final class ExpressGraphicsGeometryGlyphTests: XCTestCase {
         port(0x035, [0, 0, -1])
         port(0xa63, [0.5, 0, 0])
         XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 960, y: 512), 0x191919)
+        // glNormal3i: integers, of which the largest is 1.
+        for value: Int32 in [0, 0, .max] {
+            XCTAssertTrue(graphics.writeRegister(offset: 0x40000 + 0x410d * 4, byteCount: 4, value: UInt64(UInt32(bitPattern: value))))
+        }
+        port(0xa63, [0, 0.5, 0])
+        XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 640, y: 768), 0x334ce6)
         send(graphics, 0x0db, [0, 0])
         port(0xa63, [-0.5, 0, 0])
         XCTAssertEqual(graphics.frameBuffer.pixelWord(x: 320, y: 512), 0xffffff)

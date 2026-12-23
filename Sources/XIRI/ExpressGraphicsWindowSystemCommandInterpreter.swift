@@ -10,7 +10,8 @@
 // no code copied. Those references describe IRIX 6.5 and mark several details
 // as inferred; IRIX 5.3 was seen here to use the same numbers for the commands
 // it sends first (300, 304, 309, 331, 332, 490). Not validated on Indigo
-// hardware. Line stepping is a plain integer midpoint walk, a model choice.
+// hardware. Clipped and dashed lines, the points of short lists, and how lines
+// step were read from IRIX 5.3's own driver, /usr/lib/X11/dyDDX/gr2.so.
 // Coordinates are the window system's: y counts down from the top scanline,
 // boxes exclude their right and bottom edge.
 
@@ -19,8 +20,13 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         case beginDrawing = 300
         case lineSegmentsWithoutLastPoint = 301
         case connectedLines = 302
+        /// Up to seven points, and those of arcs.
+        case fewPoints = 303
         case solidRectangles = 304
         case solidSpans = 305
+        /// The visible part of a line the driver has clipped itself: first x
+        /// and y, error term, the whole line's distances, number of pixels.
+        case clippedLines = 307
         case auxiliaryPlaneWriteMask = 309
         case colorForClearBits = 311
         case colorForSetBits = 312
@@ -63,10 +69,12 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         case monochromeImageSixteenWords = 351
         case monochromeImageThirtyTwoWords = 352
         case points = 353
-        /// Six words (0; 0xffff, 0, 0, 0, 0) when the X server starts. The
-        /// references name it from a driver structure only; its effect is
-        /// not known. The words are kept and nothing is drawn.
-        case unidentifiedSetupAtServerStart = 354
+        /// Sixteen pixels of dashes, the first in the least significant bit,
+        /// then both end points; the last point is not drawn.
+        case dashedLines = 354
+        /// 301 and 345 on boards with more geometry engines.
+        case lineSegmentsWithoutLastPointAlternate = 355
+        case lineSegmentsAlternate = 356
         case connectedLinesAlternate = 357
         case endPrimitive = 490
 
@@ -92,7 +100,6 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
             case .stippledBoxPowerOfTwoWidth, .stippledBox, .stippledRectangle, .tiledBox, .tiledBoxPartialWordWidth:
                 return .fixed(totalWordCount: 7)
             case .copyRectangle: return .fixed(totalWordCount: 8)
-            case .unidentifiedSetupAtServerStart: return .fixed(totalWordCount: 6)
             case .readPixelsByDMA: return .fixed(totalWordCount: 7)
             case .monochromeImageFourWords: return .fixed(totalWordCount: 4 + 4)
             case .monochromeImageEightWords: return .fixed(totalWordCount: 4 + 8)
@@ -102,11 +109,13 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
             case .glyphSixteenWords: return .fixed(totalWordCount: 4 + 16)
             case .glyphThirtyTwoWords: return .fixed(totalWordCount: 4 + 32)
             case .glyphSixtyFourWords: return .fixed(totalWordCount: 4 + 64)
-            case .solidRectangles, .lineSegmentsWithoutLastPoint, .lineSegments, .stippledSpans,
-                 .stippledSpansFullWordPattern:
+            case .solidRectangles, .lineSegmentsWithoutLastPoint, .lineSegments, .lineSegmentsWithoutLastPointAlternate,
+                 .lineSegmentsAlternate, .stippledSpans, .stippledSpansFullWordPattern:
                 return .recordStream(recordWordCount: 4)
+            case .dashedLines: return .recordStream(recordWordCount: 5)
+            case .clippedLines: return .recordStream(recordWordCount: 6)
             case .solidSpans: return .recordStream(recordWordCount: 3)
-            case .connectedLines, .connectedLinesAlternate, .points: return .recordStream(recordWordCount: 2)
+            case .connectedLines, .connectedLinesAlternate, .points, .fewPoints: return .recordStream(recordWordCount: 2)
             case .tileDataSixtyFourWords, .tileDataThirtyTwoWords, .tileDataSixteenWords, .tileDataEightWords:
                 return .tileData
             case .drawImage, .drawSmallImage, .writePixelsByDMA: return .image
@@ -189,7 +198,6 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
     /// Words of a DMA pixel read not yet fetched from the DMA data port.
     private var pixelWordsForDMARead = [UInt32]()
     private var nextPixelWordForDMARead = 0
-    private(set) var lastUnidentifiedSetupWords = [UInt32]()
 
     /// True while data words belong to a command of this interpreter.
     var isReceivingDataWords: Bool { commandBeingReceived != nil }
@@ -443,8 +451,6 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
             pixelWordsForDMARead = readWords
             nextPixelWordForDMARead = 0
             if readWords.isEmpty { outcome = .completedPixelTransfer }
-        case .unidentifiedSetupAtServerStart:
-            lastUnidentifiedSetupWords = words
         default:
             return .rejected
         }
@@ -611,15 +617,21 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
                                  pixel: colorForSetBits, frameBuffer: &frameBuffer)
                 drawn += 32
             }
-        case .points:
+        case .points, .fewPoints:
             guard !(record[0] == paddingX && record[1] == paddingY) else { return }
             drawLine(fromX: record[0], fromY: record[1], toX: record[0], toY: record[1], drawsLastPoint: true,
                      frameBuffer: &frameBuffer)
-        case .lineSegments, .lineSegmentsWithoutLastPoint:
+        case .clippedLines:
+            drawLine(startX: record[0], startY: record[1], distanceX: record[3], distanceY: record[4], error: record[2],
+                     pixelCount: record[5], frameBuffer: &frameBuffer)
+        case .dashedLines:
+            drawLine(fromX: record[1], fromY: record[2], toX: record[3], toY: record[4], drawsLastPoint: false,
+                     dashes: rawWords[0], frameBuffer: &frameBuffer)
+        case .lineSegments, .lineSegmentsWithoutLastPoint, .lineSegmentsAlternate, .lineSegmentsWithoutLastPointAlternate:
             let isPadding = record[0] == paddingX && (record[1] == paddingY || record[2] == paddingX)
             guard !isPadding else { return }
             drawLine(fromX: record[0], fromY: record[1], toX: record[2], toY: record[3],
-                     drawsLastPoint: command == .lineSegments, frameBuffer: &frameBuffer)
+                     drawsLastPoint: command == .lineSegments || command == .lineSegmentsAlternate, frameBuffer: &frameBuffer)
         case .connectedLines, .connectedLinesAlternate:
             // Each piece stops before its end point; padding breaks the chain.
             guard !(record[0] == paddingX && record[1] == paddingY) else { previousLinePoint = nil; return }
@@ -633,34 +645,44 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         }
     }
 
-    /// One-pixel-wide line inside the line clip box. End points far off the
-    /// screen are not walked pixel by pixel beyond a bound.
-    private func drawLine(fromX: Int, fromY: Int, toX: Int, toY: Int, drawsLastPoint: Bool,
+    private func drawLine(fromX: Int, fromY: Int, toX: Int, toY: Int, drawsLastPoint: Bool, dashes: UInt32 = 0xffff,
                           frameBuffer: inout ExpressGraphicsFrameBuffer) {
-        let coordinateBound = 1 << 14
-        guard abs(fromX) < coordinateBound, abs(fromY) < coordinateBound, abs(toX) < coordinateBound,
-              abs(toY) < coordinateBound else { return }
+        let longer = max(abs(toX - fromX), abs(toY - fromY))
+        drawLine(startX: fromX, startY: fromY, distanceX: toX - fromX, distanceY: toY - fromY, error: longer,
+                 pixelCount: longer + (drawsLastPoint ? 1 : 0), dashes: dashes, frameBuffer: &frameBuffer)
+    }
+
+    /// One-pixel-wide line inside the line clip box. The error term is the
+    /// longer distance at the line's own start. Every step takes twice the
+    /// shorter distance from it; at zero or below there is a step sideways,
+    /// which adds twice the longer one. Lines far off the screen are not
+    /// walked pixel by pixel beyond a bound.
+    private func drawLine(startX: Int, startY: Int, distanceX: Int, distanceY: Int, error: Int, pixelCount: Int,
+                          dashes: UInt32 = 0xffff, frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        let bound = 1 << 14, longer = max(abs(distanceX), abs(distanceY)), shorter = min(abs(distanceX), abs(distanceY))
+        guard abs(startX) < bound, abs(startY) < bound, longer <= 4 * bound, pixelCount > 0 else { return }
+        let count = min(pixelCount, 2 * bound), isWide = abs(distanceX) >= abs(distanceY)
+        let progress = 2 * longer - max(1, min(error, 2 * longer))
+        func sideSteps(after step: Int) -> Int { longer == 0 ? 0 : (2 * step * shorter + progress) / (2 * longer) }
+        let signX = distanceX.signum(), signY = distanceY.signum()
+        func position(_ step: Int) -> (x: Int, y: Int) {
+            let side = sideSteps(after: step)
+            return isWide ? (startX + signX * step, startY + signY * side) : (startX + signX * side, startY + signY * step)
+        }
         if frameBuffer.renderer != nil {
-            record(.windowSystemLine, leftX: max(min(fromX, toX), lineClipLeftX), topY: max(min(fromY, toY), lineClipTopY),
-                   rightX: min(max(fromX, toX), lineClipRightX) + 1, bottomY: min(max(fromY, toY), lineClipBottomY) + 1,
+            let end = position(count - 1)
+            record(.windowSystemLine, leftX: max(min(startX, end.x), lineClipLeftX), topY: max(min(startY, end.y), lineClipTopY),
+                   rightX: min(max(startX, end.x), lineClipRightX) + 1, bottomY: min(max(startY, end.y), lineClipBottomY) + 1,
                    source: planeWrite(forPixel: foregroundPixel),
-                   parameters: [word(fromX), word(fromY), word(toX), word(toY), drawsLastPoint ? 1 : 0], frameBuffer: &frameBuffer)
+                   parameters: [word(startX), word(startY), word(distanceX), word(distanceY), word(count), word(progress), dashes & 0xffff],
+                   frameBuffer: &frameBuffer)
             return
         }
-        let distanceX = abs(toX - fromX), distanceY = abs(toY - fromY)
-        let stepX = toX >= fromX ? 1 : -1, stepY = toY >= fromY ? 1 : -1
-        var x = fromX, y = fromY
-        var error = distanceX - distanceY
-        while true {
-            let isLastPoint = x == toX && y == toY
-            if isLastPoint && !drawsLastPoint { break }
+        for step in 0..<count where dashes >> UInt32(step & 15) & 1 != 0 {
+            let (x, y) = position(step)
             if x >= lineClipLeftX, x <= lineClipRightX, y >= lineClipTopY, y <= lineClipBottomY {
                 drawRun(leftX: x, y: y, width: 1, pixel: foregroundPixel, frameBuffer: &frameBuffer)
             }
-            if isLastPoint { break }
-            let doubledError = 2 * error
-            if doubledError > -distanceY { error -= distanceY; x += stepX }
-            if doubledError < distanceX { error += distanceX; y += stepY }
         }
     }
 
@@ -800,7 +822,9 @@ extension ExpressGraphicsWindowSystemCommandInterpreter {
         state("awaitsPixelRowsByDMA", &awaitsPixelRowsByDMA)
         state("pixelWordsForDMARead", &pixelWordsForDMARead)
         state("nextPixelWordForDMARead", &nextPixelWordForDMARead)
-        state("lastUnidentifiedSetupWords", &lastUnidentifiedSetupWords)
+        // In machines saved before the words had a meaning.
+        var formerWords = [UInt32]()
+        state("lastUnidentifiedSetupWords", &formerWords)
         var point = previousLinePoint.map { [$0.x, $0.y] } ?? []
         state("previousLinePoint", &point)
         if state.isLoading { previousLinePoint = point.count == 2 ? (point[0], point[1]) : nil }

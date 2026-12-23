@@ -263,6 +263,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x032: return 2
         case 0x066: return conversion != 0 ? coordinateCount : nil
         case 0x030, 0x0fe: return conversion == 6 ? 1 : nil
+        case 0x10d where fifoWordIndex & ~entryMask == integerDataBit: return 3
         case 0x113: return conversion == 3 ? 3 : conversion == 4 ? 4 : 1
         case 0x182: return hasModifiers ? (conversion == 3 ? 3 : conversion == 4 ? 4 : 1) : nil
         default: break
@@ -406,6 +407,10 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         switch entry {
         case 0x035, 0x10d:
             context.normal = SIMD3(words[0].number, words[1].number, words[2].number)
+            // As OpenGL has it, the largest integer is 1. IRIX 5.3's
+            // glNormal3b and glNormal3s send floating-point words here, too;
+            // what the board makes of those is not known.
+            if words[0].isInteger { context.normal /= 2_147_483_648 }
             context.irisColorOverridesLighting = false
         case 0x080:
             let parameter = Int(words[0].number), value = words[1].number

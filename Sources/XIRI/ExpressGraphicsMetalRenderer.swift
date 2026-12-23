@@ -579,15 +579,14 @@ final class ExpressGraphicsMetalRenderer {
             return true;
         }
         case 4: {
-            // Integer midpoint walk with y down, solved for this pixel.
-            int row = 1023 - y;
-            int dx = r.p[2] - r.p[0], dy = r.p[3] - r.p[1];
+            // The software path's steps with y down, solved for this pixel.
+            int row = 1023 - y, dx = r.p[2], dy = r.p[3];
             int alongX = dx < 0 ? r.p[0] - x : x - r.p[0], alongY = dy < 0 ? r.p[1] - row : row - r.p[1];
             uint longer = uint(max(abs(dx), abs(dy))), shorter = uint(min(abs(dx), abs(dy)));
             int step = abs(dx) >= abs(dy) ? alongX : alongY, side = abs(dx) >= abs(dy) ? alongY : alongX;
-            if (step < 0 || side < 0 || uint(step) > longer || (uint(step) == longer && r.p[4] == 0)) return false;
-            if (longer == 0) return side == 0;
-            return uint(side) == (2 * uint(step) * shorter + longer - 1) / (2 * longer);
+            if (step < 0 || side < 0 || step >= r.p[4] || ((uint(r.p[6]) >> uint(step & 15)) & 1) == 0) return false;
+            if (longer == 0) return step == 0 && side == 0;
+            return uint(side) == (2 * uint(step) * shorter + uint(r.p[5])) / (2 * longer);
         }
         case 5: {
             int column = x - r.p[0], row = (y - r.p[1]) * r.p[3];
