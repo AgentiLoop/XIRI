@@ -618,3 +618,72 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
                statusBytePeriod == 0 ? "without a signal" : String(format: "%.0f Hz", digitalInputRate))
     }
 }
+
+// MARK: Saved states
+
+extension IndigoAudioSystem {
+    func transferState(_ state: MachineState) {
+        state.group("processor") { processor.transferState(state) }
+        state.memory("sharedMemory", sharedMemory, count: Self.sharedMemoryWordCount)
+        state("transferLength", &transferLength)
+        state("mainAddressLow", &mainAddressLow)
+        state("mainAddressHigh", &mainAddressHigh)
+        state("transferAddress", &transferAddress)
+        state("transferControl", &transferControl)
+        state("handshakeToHost", &handshakeToHost)
+        state("handshakeToProcessor", &handshakeToProcessor)
+        state("hostInterruptStatus", &hostInterruptStatus)
+        state("hostInterruptMask", &hostInterruptMask)
+        state("processorInterruptStatus", &processorInterruptStatus)
+        state("processorInterruptMask", &processorInterruptMask)
+        state("interruptConfiguration", &interruptConfiguration)
+        state("interruptPolarity", &interruptPolarity)
+        state("burstControl", &burstControl)
+        state("miscellaneousControl", &miscellaneousControl)
+        state("converterRegisters", &converterRegisters)
+        state("digitalInterface", &digitalInterface)
+        state("elapsedClocks", &elapsedClocks)
+        state("lastInstructionCount", &lastInstructionCount)
+        state("transferEndClock", &transferEndClock)
+        state("nextTransmitClock", &nextTransmitClock)
+        state("nextReceiveClock", &nextReceiveClock)
+        state("transmitPeriod", &transmitPeriod)
+        state("receivePeriod", &receivePeriod)
+        state("writtenWordIsRight", &writtenWordIsRight)
+        state("slotIsRight", &slotIsRight)
+        state("inputFrame", &inputFrame)
+        state("digitalFrame", &digitalFrame)
+        state("receivesRight", &receivesRight)
+        state("loopedFrames", &loopedFrames)
+        state("loopIsFilling", &loopIsFilling)
+        state("nextStatusByteClock", &nextStatusByteClock)
+        state("statusBytePeriod", &statusBytePeriod)
+        state("digitalInputRate", &digitalInputRate)
+        state("playedFrameCount", &playedFrameCount)
+        state("recordedFrameCount", &recordedFrameCount)
+        state("completedTransferCount", &completedTransferCount)
+        state("transferredWordCount", &transferredWordCount)
+        var words = [outputLevels.left, outputLevels.right, frameWords.0, frameWords.1]
+        state("outputLevels", &words)
+        var counterRead = [UInt64(lastCounterRead.address), lastCounterRead.writes, lastCounterRead.instruction]
+        state("lastCounterRead", &counterRead)
+        var loopedRate = loopedSignal?.sampleRate, loopedStatus = loopedSignal?.channelStatus ?? []
+        state("loopedSignal", &loopedRate); state("loopedStatus", &loopedStatus)
+        var playsTune = tunePlayer != nil
+        state("tunePlayer", &playsTune)
+        if state.isLoading {
+            if words.count == 4 { outputLevels = (words[0], words[1]); frameWords = (words[2], words[3]) }
+            if counterRead.count == 3 { lastCounterRead = (Int(truncatingIfNeeded: counterRead[0]), counterRead[1], counterRead[2]) }
+            loopedSignal = loopedRate.map { DigitalAudioSignal(sampleRate: $0, channelStatus: loopedStatus) { .zero } }
+            tunePlayer = playsTune ? IndigoAudioSystem() : nil
+            tunePlayer?.outputFrameHandler = outputFrameHandler
+            tunePlayer?.digitalOutputFrameHandler = digitalOutputFrameHandler
+            hostClockStart = 0; hostClocksRun = 0
+        }
+        if let tunePlayer { state.group("tune") { tunePlayer.transferState(state) } }
+        guard state.isLoading else { return }
+        // The cable in the digital input is the one of today.
+        let signal = digitalSignal.flatMap { Self.lockedSampleRates.contains($0.sampleRate) ? $0 : nil }
+        if (signal != nil) != (statusBytePeriod > 0) || signal.map({ $0.sampleRate != digitalInputRate }) == true { digitalInputChanged() }
+    }
+}

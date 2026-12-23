@@ -98,3 +98,14 @@ struct ExpressGraphicsVideoTimingController {
         return true
     }
 }
+
+// MARK: Saved states
+
+extension ExpressGraphicsVideoTimingController {
+    mutating func transferState(_ state: MachineState) {
+        state("addressPointer", &addressPointer)
+        state("systemControl", &systemControl)
+        state("internalRegisters", &internalRegisters)
+        state("tableMemory", &tableMemory)
+    }
+}

@@ -22,7 +22,7 @@
 import Foundation
 
 public final class WesternDigitalSCSIController: TimedDevice {
-    enum BusPhase: UInt8 {
+    enum BusPhase: UInt8, Codable {
         case dataOut = 0, dataIn = 1, command = 2, status = 3, messageOut = 6, messageIn = 7
         case busFree = 0xff
     }
@@ -682,5 +682,43 @@ public final class WesternDigitalSCSIController: TimedDevice {
                 completeTransferInformation()
             }
         }
+    }
+}
+
+// MARK: Saved states
+
+extension WesternDigitalSCSIController {
+    func transferState(_ state: MachineState) {
+        state("registers", &registers)
+        state("selectedRegisterIndex", &selectedRegisterIndex)
+        state("auxiliaryStatus", &auxiliaryStatus)
+        state("queuedStatusCodes", &queuedStatusCodes)
+        state("connectedTargetIdentifier", &connectedTargetIdentifier)
+        state("busPhase", &busPhase)
+        state("receivedMessageBytes", &receivedMessageBytes)
+        state("receivedCommandBytes", &receivedCommandBytes)
+        state("expectedDataOutLength", &expectedDataOutLength)
+        state("receivedDataOutBytes", &receivedDataOutBytes)
+        state("pendingDataInBytes", &pendingDataInBytes)
+        state("pendingDataInIndex", &pendingDataInIndex)
+        state("statusByteToSend", &statusByteToSend)
+        state("messageInBytes", &messageInBytes)
+        state("messageInIndex", &messageInIndex)
+        state("messageInAwaitingAcknowledge", &messageInAwaitingAcknowledge)
+        state("phaseAfterMessageIn", &phaseAfterMessageIn)
+        state("attentionAsserted", &attentionAsserted)
+        state("transferInProgress", &transferInProgress)
+        state("transferRemainingThisCommand", &transferRemainingThisCommand)
+        state("transferUsesDirectMemoryAccess", &transferUsesDirectMemoryAccess)
+        state("combinationCommandActive", &combinationCommandActive)
+        state("dmaByteCount", &dmaByteCount)
+        state("dmaCurrentBufferPointer", &dmaCurrentBufferPointer)
+        state("dmaNextDescriptorPointer", &dmaNextDescriptorPointer)
+        state("dmaControl", &dmaControl)
+        state("dmaConfiguration", &dmaConfiguration)
+        state("dmaCurrentDescriptorIsLast", &dmaCurrentDescriptorIsLast)
+        state("dmaDescriptorLoaded", &dmaDescriptorLoaded)
+        state("currentInstructionCount", &currentInstructionCount)
+        state("interruptVisibleAtInstruction", &interruptVisibleAtInstruction)
     }
 }

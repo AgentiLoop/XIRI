@@ -361,3 +361,15 @@ public final class NetworkFileServer {
         }
     }
 }
+
+// MARK: Saved states
+
+extension NetworkFileServer {
+    func transferState(_ state: MachineState) {
+        state("recentAnswers", &recentAnswers)
+        state("recentCalls", &recentCalls)
+        // A folder shared only since then starts anew.
+        guard let share, !state.isLoading || state.contains(group: "share") else { return }
+        state.group("share") { share.transferState(state) }
+    }
+}

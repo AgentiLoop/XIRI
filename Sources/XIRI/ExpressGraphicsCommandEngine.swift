@@ -171,3 +171,34 @@ struct ExpressGraphicsCommandEngine {
         return true
     }
 }
+
+// MARK: Saved states
+
+extension ExpressGraphicsGeometryEngines {
+    mutating func transferState(_ state: MachineState) {
+        state("windowMemory", &windowMemory)
+        state("microcodeMemory", &microcodeMemory)
+    }
+}
+
+// MARK: Saved states
+
+extension ExpressGraphicsCommandEngine {
+    mutating func transferState(_ state: MachineState) {
+        state.group("geometryEngines") { geometryEngines.transferState(state) }
+        state("attributeJumpTable", &attributeJumpTable)
+        state("geometryEngineCountRegister", &geometryEngineCountRegister)
+        state("fifoFullTimeout", &fifoFullTimeout)
+        state("fifoEmptyTimeout", &fifoEmptyTimeout)
+        state("fifoHighWatermark", &fifoHighWatermark)
+        state("fifoLowWatermark", &fifoLowWatermark)
+        state("memoryRefreshInterval", &memoryRefreshInterval)
+        state("geometryProgramCounter", &geometryProgramCounter)
+        state("geometryMicrocodeLoadLatch", &geometryMicrocodeLoadLatch)
+        state("microcodeReleased", &microcodeReleased)
+        state("finishFlagOne", &finishFlagOne)
+        state("finishFlagTwo", &finishFlagTwo)
+        state("finishFlagThree", &finishFlagThree)
+        state("dmaSynchronizationSource", &dmaSynchronizationSource)
+    }
+}

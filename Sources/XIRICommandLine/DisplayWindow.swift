@@ -261,12 +261,16 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
     private func installMenus() {
         let applicationMenu = NSMenu()
         applicationMenu.addItem(withTitle: "Quit XIRI", action: #selector(quit), keyEquivalent: "q").target = self
+        let machineMenu = NSMenu(title: "Machine")
+        for (title, action) in [("Save State…", #selector(chooseSave)), ("Restore State…", #selector(chooseRestore)), ("Save State and Quit…", #selector(chooseSaveAndQuit))] {
+            machineMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
         let discMenu = NSMenu(title: "CD-ROM")
         discMenu.addItem(withTitle: "Insert Disc Image…", action: #selector(chooseDisc), keyEquivalent: "").target = self
         ejectItem.target = self
         discMenu.addItem(ejectItem)
         let mainMenu = NSMenu()
-        for menu in [applicationMenu, discMenu] {
+        for menu in [applicationMenu, machineMenu, discMenu] {
             let item = NSMenuItem()
             item.submenu = menu
             mainMenu.addItem(item)
@@ -285,6 +289,53 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
     }
 
     @objc private func quit() { screenView.machine.requestStop(reason: "quit from the menu") }
+
+    // MARK: Saved states
+
+    @objc private func chooseSave() { askWhereToSave(quits: false) }
+    @objc private func chooseSaveAndQuit() { askWhereToSave(quits: true) }
+
+    private func askWhereToSave(quits: Bool) {
+        screenView.releaseMouseCapture()
+        let panel = NSSavePanel()
+        panel.message = "The machine goes on from here later: Restore State, or xiri --resume."
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        panel.nameFieldStringValue = "Indigo \(formatter.string(from: Date())).\(SavedMachine.folderExtension)"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let folder = panel.url else { return }
+            EmulationThread.perform {
+                let problem = saveMachine(to: folder.path)
+                if let problem { self?.tell("The machine could not be saved.", problem) }
+                else if quits { self?.screenView.machine.requestStop(reason: "saved to \(folder.path)") }
+            }
+        }
+    }
+
+    @objc private func chooseRestore() {
+        screenView.releaseMouseCapture()
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose a saved machine. What this one is doing now ends."
+        panel.prompt = "Restore"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let folder = panel.url else { return }
+            EmulationThread.perform {
+                if let problem = restoreMachine(from: folder.path) { self?.tell("The machine could not be restored.", problem) }
+            }
+        }
+    }
+
+    /// From any thread.
+    private func tell(_ message: String, _ detail: String) {
+        DispatchQueue.main.async { [self] in
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.informativeText = detail
+            alert.beginSheetModal(for: window)
+        }
+    }
 
     @objc private func ejectDisc() { changeDisc(to: nil) }
 

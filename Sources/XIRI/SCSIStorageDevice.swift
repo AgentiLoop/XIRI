@@ -57,10 +57,19 @@ public final class SCSIStorageDevice: TimedDevice {
         isReadOnly = !writable
         guard let imagePath else { return }
         if deviceKind == .compactDiscReader { disc = try CompactDisc(path: imagePath); return }
-        let url = URL(fileURLWithPath: imagePath)
-        let handle = writable ? try FileHandle(forUpdating: url) : try FileHandle(forReadingFrom: url)
+        try openHardDiskImage(imagePath)
+    }
+
+    /// Set while no other XIRI has the hard disk's image open for writing.
+    private(set) var hasImageToItself = true
+
+    /// Also for another file that has taken the place of the image.
+    func openHardDiskImage(_ path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        let handle = isReadOnly ? try FileHandle(forReadingFrom: url) : try FileHandle(forUpdating: url)
         imageSizeInBytes = try handle.seekToEnd()
         imageFileHandle = handle
+        hasImageToItself = isReadOnly || flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0
     }
 
     // MARK: Changing discs from the host
@@ -477,6 +486,28 @@ public final class SCSIStorageDevice: TimedDevice {
         case 0x3b: return good() // WRITE BUFFER
         default:
             return checkCondition(senseKey: 0x05, additionalSenseCode: 0x20) // invalid command operation code
+        }
+    }
+}
+
+// MARK: Saved states
+
+extension SCSIStorageDevice {
+    func transferState(_ state: MachineState) {
+        lock.lock(); defer { lock.unlock() }
+        state("logicalBlockLength", &logicalBlockLength)
+        state("senseKey", &senseKey)
+        state("additionalSenseCode", &additionalSenseCode)
+        state("mediumHasChanged", &mediumHasChanged)
+        state("preventsRemoval", &preventsRemoval)
+        state("player", &player)
+        var path = disc?.path
+        state("disc", &path)
+        guard state.isLoading, path != disc?.path else { return }
+        disc = path.flatMap { try? CompactDisc(path: $0) }
+        if let path, disc == nil {
+            state.notes.append("the disc \(path) could not be read; the CD-ROM drive is empty")
+            (mediumHasChanged, preventsRemoval, player) = (false, false, CompactDiscPlayer())
         }
     }
 }

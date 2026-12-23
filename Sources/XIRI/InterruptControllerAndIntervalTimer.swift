@@ -257,3 +257,41 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
         }
     }
 }
+
+// MARK: Saved states
+
+extension ProgrammableIntervalCounter {
+    func transferState(_ state: MachineState) {
+        state("reloadValue", &reloadValue)
+        state("countingMode", &countingMode)
+        state("accessMode", &accessMode)
+        state("writeExpectsMostSignificantByte", &writeExpectsMostSignificantByte)
+        state("readReturnsMostSignificantByte", &readReturnsMostSignificantByte)
+        state("pendingLeastSignificantByte", &pendingLeastSignificantByte)
+        state("latchedCountValue", &latchedCountValue)
+        state("isCounting", &isCounting)
+        state("inputTicksAtLoad", &inputTicksAtLoad)
+        state("expiredPeriodsReported", &expiredPeriodsReported)
+    }
+}
+
+// MARK: Saved states
+
+extension InterruptControllerAndIntervalTimer {
+    func transferState(_ state: MachineState) {
+        state("localZeroStatus", &localZeroStatus)
+        state("localZeroMask", &localZeroMask)
+        state("localOneStatus", &localOneStatus)
+        state("localOneMask", &localOneMask)
+        state("mappableStatus", &mappableStatus)
+        state("mapMaskZero", &mapMaskZero)
+        state("mapMaskOne", &mapMaskOne)
+        state("mapPolarity", &mapPolarity)
+        state("errorStatus", &errorStatus)
+        state("timerZeroInterruptPending", &timerZeroInterruptPending)
+        state("timerOneInterruptPending", &timerOneInterruptPending)
+        state("currentInstructionCount", &currentInstructionCount)
+        state("cascadedClockTickBase", &cascadedClockTickBase)
+        for (index, counter) in counters.enumerated() { state.group("counters\(index)") { counter.transferState(state) } }
+    }
+}

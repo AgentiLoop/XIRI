@@ -390,3 +390,13 @@ public final class AdvancedRISCComputingFirmware {
         }
     }
 }
+
+// MARK: Saved states
+
+extension AdvancedRISCComputingFirmware {
+    func transferState(_ state: MachineState) {
+        var variables = environmentVariables.map { [$0.name, $0.value] }
+        state("environmentVariables", &variables)
+        if state.isLoading { environmentVariables = variables.filter { $0.count == 2 }.map { ($0[0], $0[1]) } }
+    }
+}

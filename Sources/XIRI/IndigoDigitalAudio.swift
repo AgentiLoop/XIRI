@@ -40,7 +40,7 @@ public struct DigitalAudioSignal {
     }
 }
 
-struct DigitalAudioInterface {
+struct DigitalAudioInterface: Codable {
     static let blockFrameCount = 192, framesPerStatusByte = 8
 
     private enum Request {

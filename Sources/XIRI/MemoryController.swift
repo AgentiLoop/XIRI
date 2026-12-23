@@ -282,3 +282,23 @@ public final class MemoryController: MemoryMappedDevice, TimedDevice {
         return true
     }
 }
+
+// MARK: Saved states
+
+extension MemoryController {
+    func transferState(_ state: MachineState) {
+        state("registerValues", &registerValues)
+        state("cpuErrorAddress", &cpuErrorAddress)
+        state("cpuErrorStatus", &cpuErrorStatus)
+        state("gioErrorAddress", &gioErrorAddress)
+        state("gioErrorStatus", &gioErrorStatus)
+        state("currentInstructionCount", &currentInstructionCount)
+        state("dmaStatus", &dmaStatus)
+        state("isRunningGraphicsDMA", &isRunningGraphicsDMA)
+        state("dmaLinesRemaining", &dmaLinesRemaining)
+        state("dmaBytesRemainingInLine", &dmaBytesRemainingInLine)
+        state("dmaLineRepeatsRemaining", &dmaLineRepeatsRemaining)
+        state("dmaLineStartAddress", &dmaLineStartAddress)
+        state("graphicsDMAWordCount", &graphicsDMAWordCount)
+    }
+}

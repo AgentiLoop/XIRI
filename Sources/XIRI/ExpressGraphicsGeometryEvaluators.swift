@@ -30,7 +30,7 @@
 // library's own routine forgets to divide a colour.
 
 extension ExpressGraphicsGeometryCommandInterpreter {
-    struct EvaluatorMap {
+    struct EvaluatorMap: Codable {
         var isRational = false, valueCount = 0
         var orderU = 0, orderV = 1, isSurface = false
         var offsetU: Float = 0, scaleU: Float = 1, offsetV: Float = 0, scaleV: Float = 1
@@ -62,12 +62,13 @@ extension ExpressGraphicsGeometryCommandInterpreter {
         }
     }
 
-    struct Evaluators {
+    struct Evaluators: Codable {
         var maps = [Int: EvaluatorMap]()
         var mapBeingSent: Int?
         /// The v of a strip's two edges. 08e sets the second; 08f exchanges
         /// them, so that the next strip can keep an edge.
-        var edges: (first: Float, second: Float) = (0, 0)
+        var edges = StripEdges()
+        struct StripEdges: Codable { var first: Float = 0, second: Float = 0 }
     }
 
     /// False for a map no board can hold.

@@ -184,9 +184,9 @@ public final class UserModeNetwork: EthernetLink {
             requests.removeAll()
             lock.unlock()
             // Requests are answered even at the end: a thread waits for them.
+            if !isOver { for frame in frames { receiveFromGuest(frame) } }
             for request in newRequests { request() }
             if isOver { break }
-            for frame in frames { receiveFromGuest(frame) }
             serveTimers()
 
             var descriptors = [pollfd(fd: wakePipe[0], events: Int16(POLLIN), revents: 0)]
@@ -944,3 +944,55 @@ struct FileTransferTranslator {
         return result
     }
 }
+
+// MARK: Saved states
+
+extension UserModeNetwork {
+    /// The far ends of connections cannot be saved. The guest is told that
+    /// they are over, as if the other computer had started again.
+    public func transferState(_ state: MachineState) {
+        let isDone = DispatchSemaphore(value: 0)
+        lock.lock()
+        guard !hasStopped else { lock.unlock(); return }
+        requests.append { [self] in
+            transferStateOnNetworkThread(state)
+            isDone.signal()
+        }
+        wake()
+        lock.unlock()
+        isDone.wait()
+    }
+
+    private func transferStateOnNetworkThread(_ state: MachineState) {
+        lock.lock()
+        state("framesFromGuest", &framesFromGuest)
+        state("framesToGuest", &framesToGuest)
+        lock.unlock()
+        state("guestHardwareAddress", &guestHardwareAddress)
+        var address = guestAddress.value, announces = announcementTime != nil
+        state("guestAddress", &address)
+        state("announcementTime", &announces)
+        state("nextIdentification", &nextIdentification)
+        var open = connections.values.filter { $0.state != .connectingHost }.map {
+            [$0.key.guestPort.asWord, $0.key.address.value, $0.key.port.asWord, $0.next, $0.expected]
+        }
+        state("connections", &open)
+        if let fileServer, !state.isLoading || state.contains(group: "fileServer") {
+            state.group("fileServer") { fileServer.transferState(state) }
+        }
+        guard state.isLoading else { return }
+        for connection in connections.values { close(connection.descriptor) }
+        for flow in flows.values { close(flow.descriptor) }
+        for echo in echoes.values { close(echo.descriptor) }
+        connections.removeAll(); flows.removeAll(); echoes.removeAll(); partialPackets.removeAll()
+        guestAddress = IPv4Address(address)
+        announcementTime = announces ? Self.now + 30 : nil
+        for values in open where values.count == 5 {
+            let key = ConnectionKey(guestPort: UInt16(truncatingIfNeeded: values[0]), address: IPv4Address(values[1]),
+                                    port: UInt16(truncatingIfNeeded: values[2]))
+            sendSegment(key: key, Flag.reset | Flag.acknowledge, sequence: values[3], acknowledgement: values[4])
+        }
+    }
+}
+
+private extension UInt16 { var asWord: UInt32 { UInt32(self) } }

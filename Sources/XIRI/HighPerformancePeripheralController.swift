@@ -222,3 +222,30 @@ public final class MicrowireSerialEEPROM {
         }
     }
 }
+
+// MARK: Saved states
+
+extension MicrowireSerialEEPROM {
+    func transferState(_ state: MachineState) {
+        state("storedWords", &storedWords)
+        state("serialClockWasHigh", &serialClockWasHigh)
+        state("shiftedInBits", &shiftedInBits)
+        state("shiftedInBitCount", &shiftedInBitCount)
+        state("outputWord", &outputWord)
+        state("outputBitsRemaining", &outputBitsRemaining)
+        state("writesEnabled", &writesEnabled)
+        state("pendingWriteAddress", &pendingWriteAddress)
+        state("pendingWriteAll", &pendingWriteAll)
+        state("dataOutputLevel", &dataOutputLevel)
+    }
+}
+
+// MARK: Saved states
+
+extension HighPerformancePeripheralController {
+    func transferState(_ state: MachineState) {
+        state("auxiliaryRegister", &auxiliaryRegister)
+        state("boardRevision", &boardRevision)
+        state("dmaChannelRegisters", &dmaChannelRegisters)
+    }
+}

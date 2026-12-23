@@ -1121,3 +1121,39 @@ extension UInt16 {
         return value << 8 | value >> 8
     }
 }
+
+// MARK: Saved states
+
+extension MotorolaDSP56001 {
+    func transferState(_ state: MachineState) {
+        for (name, memory, count) in [("registers", registers, 64), ("programRAM", programRAM, 512), ("xRAM", xRAM, 512), ("yRAM", yRAM, 512),
+                                      ("peripherals", peripherals, 64), ("stackHigh", stackHigh, 16), ("stackLow", stackLow, 16)] {
+            state.memory(name, memory, count: count)
+        }
+        state.memory("accumulators", accumulators, count: 2)
+        // Setting the requests has effects; the last two are among them.
+        var requestA = interruptRequestA, requestB = interruptRequestB
+        state("interruptRequestA", &requestA); state("interruptRequestB", &requestB)
+        if state.isLoading { (interruptRequestA, interruptRequestB) = (requestA, requestB) }
+        state("isIdle", &isIdle); state("mightInterrupt", &mightInterrupt)
+        state("programCounter", &programCounter)
+        state("clock", &clock)
+        state("executedInstructionCount", &executedInstructionCount)
+        state("memoryWriteCount", &memoryWriteCount)
+        state("fault", &fault)
+        state("isRunning", &isRunning)
+        state("isWaiting", &isWaiting)
+        state("lastInstructionWord", &lastInstructionWord)
+        state("cycles", &cycles)
+        state("repeatCount", &repeatCount)
+        state("repeatAddress", &repeatAddress)
+        state("repeatSavedCounter", &repeatSavedCounter)
+        state("softwareInterruptPending", &softwareInterruptPending)
+        state("stackErrorPending", &stackErrorPending)
+        state("timerPending", &timerPending)
+        state("clocksUntilTimer", &clocksUntilTimer)
+        state("transmitWord", &transmitWord)
+        state("receiveWord", &receiveWord)
+        state("runEnd", &runEnd)
+    }
+}

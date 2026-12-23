@@ -304,3 +304,12 @@ public final class PhysicalAddressSpace {
         return bytes
     }
 }
+
+// MARK: Saved states
+
+extension PhysicalAddressSpace {
+    func transferState(_ state: MachineState) {
+        state.memory("mainMemoryBytes", mainMemoryBytes, count: Int(mainMemorySizeInBytes))
+        state("bankDecodeTable", &bankDecodeTable)
+    }
+}

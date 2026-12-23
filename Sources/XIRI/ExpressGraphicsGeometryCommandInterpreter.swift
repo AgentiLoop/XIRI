@@ -55,7 +55,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     /// Where readbacks are left in shared memory, in words.
     static let readbackMailboxSharedMemoryWord = 0x4022
 
-    struct ReceivedWord {
+    struct ReceivedWord: Codable {
         let value: UInt32
         let isInteger: Bool
         var number: Float { isInteger ? Float(Int32(bitPattern: value)) : Float(bitPattern: value) }
@@ -64,7 +64,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
 
     // MARK: Rendering context state
 
-    struct ClipVertex {
+    struct ClipVertex: Codable {
         var x: Float, y: Float, z: Float, w: Float
         var color: SIMD4<Float>
         var backColor: SIMD4<Float>
@@ -79,7 +79,14 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         var color: SIMD4<Float>
     }
 
-    struct RenderingContext {
+    struct ScreenPiece: Codable { var left: Int, bottom: Int, right: Int, top: Int }
+    struct CharacterRowHeader: Codable { var width: Int, height: Int, originX: Int, originY: Int, wordCount: Int }
+    struct CharacterPosition: Codable {
+        var x: Int, y: Int
+        init(_ x: Int, _ y: Int) { (self.x, self.y) = (x, y) }
+    }
+
+    struct RenderingContext: Codable {
         var normal = SIMD3<Float>(0, 0, 1)
         var lights = [Light](repeating: Light(), count: 8)
         var selectedLight = 0
@@ -97,7 +104,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         var windowIsObscured = false
         var visiblePieceCount = 0
         /// Left, bottom, right and top; right and top exclusive.
-        var visiblePieces = [(left: Int, bottom: Int, right: Int, top: Int)]()
+        var visiblePieces = [ScreenPiece]()
 
         /// 4 twenty-four bit colour, 2 twelve-bit, 1 eight-bit, 0 four-bit;
         /// 9 and 10 eight- and twelve-bit colour index; 8 and 11 the overlay
@@ -167,11 +174,11 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         var graphicsPosition = SIMD4<Float>(0, 0, 0, 1)
         var nextLineIsRelative = false
         /// Window relative; nil when the position was clipped away.
-        var characterPosition: (x: Int, y: Int)? = (0, 0)
+        var characterPosition: CharacterPosition? = CharacterPosition(0, 0)
         var characterDepth: Float = 0
         var rasterColor: SIMD4<Float>?
         var characterRow = 0
-        var characterRowHeader: (width: Int, height: Int, originX: Int, originY: Int, wordCount: Int)?
+        var characterRowHeader: CharacterRowHeader?
         var characterRowWord = 0
 
         /// The last words of every state command that has no effect here.
@@ -606,9 +613,9 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             context.characterRowHeader = nil
             context.characterRowWord = 0
             guard width > 0, height > 0, count >= (width + 31) / 32, count <= 1024 else { return .rejected }
-            context.characterRowHeader = (width, height,
-                Int(Int16(truncatingIfNeeded: words[1].value >> 16)),
-                Int(Int16(truncatingIfNeeded: words[1].value)), count)
+            context.characterRowHeader = CharacterRowHeader(width: width, height: height,
+                originX: Int(Int16(truncatingIfNeeded: words[1].value >> 16)),
+                originY: Int(Int16(truncatingIfNeeded: words[1].value)), wordCount: count)
         case 0x071:
             guard let row = context.characterRowHeader else {
                 // Outside a glyph these are the words of a pixel rectangle.
@@ -648,7 +655,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             context.characterRowHeader = nil
         case 0x073:
             if let position = context.characterPosition {
-                context.characterPosition = (position.x + Int(Int16(truncatingIfNeeded: words[0].value >> 16)),
+                context.characterPosition = CharacterPosition(position.x + Int(Int16(truncatingIfNeeded: words[0].value >> 16)),
                                              position.y + Int(Int16(truncatingIfNeeded: words[0].value)))
             }
             context.characterRowHeader = nil
@@ -696,7 +703,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             // Window coordinates with the libraries' bias of 6144; colours
             // scaled by 255/256.
             context.characterPosition = words[0].value & 1 == 0 ? nil
-                : (Self.pixel(words[1].number) - 6144, Self.pixel(words[2].number) - 6144)
+                : CharacterPosition(Self.pixel(words[1].number) - 6144, Self.pixel(words[2].number) - 6144)
             context.characterDepth = words[3].number
             context.rasterColor = SIMD4(words[6].number, words[7].number, words[8].number, words[9].number)
         case 0x1e5:
@@ -783,7 +790,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x08d: context.evaluators.mapBeingSent = nil
         case 0x08f:
             let edges = context.evaluators.edges
-            context.evaluators.edges = (edges.second, edges.first)
+            context.evaluators.edges = .init(first: edges.second, second: edges.first)
         case 0x09a: startVertexRoutine(0x056, frameBuffer: &frameBuffer)
         case 0x090, 0x094: startVertexRoutine(0x047, frameBuffer: &frameBuffer)
         case 0x099, 0x09c: startVertexRoutine(0x065, frameBuffer: &frameBuffer)
@@ -800,7 +807,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x052, 0x053:
             drawScreenBox(words: words, isFilled: entry == 0x053, frameBuffer: &frameBuffer)
         case 0x0d0:
-            context.characterPosition = (words[0].integer - context.windowOriginX, words[1].integer - context.windowOriginY)
+            context.characterPosition = CharacterPosition(words[0].integer - context.windowOriginX, words[1].integer - context.windowOriginY)
         case 0x068:
             // Screen position of the next character, then a status word.
             let position = context.characterPosition
@@ -864,8 +871,8 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let listedPieceCount = words[6] == 0 && context.windowIsObscured ? 1 : min(Int(words[6]), 4)
         context.visiblePieces = (0..<listedPieceCount).map { piece in
             let horizontal = words[7 + 2 * piece], vertical = words[8 + 2 * piece]
-            return (Int(horizontal & 0x7ff), Int(vertical & 0x3ff),
-                    Int((horizontal >> 11) & 0x7ff) + 1, Int((vertical >> 10) & 0x3ff) + 1)
+            return ScreenPiece(left: Int(horizontal & 0x7ff), bottom: Int(vertical & 0x3ff),
+                               right: Int((horizontal >> 11) & 0x7ff) + 1, top: Int((vertical >> 10) & 0x3ff) + 1)
         }
     }
 
@@ -1115,7 +1122,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             context.characterPosition = nil
             return
         }
-        context.characterPosition = (Int(position.x.rounded(.down)) - context.windowOriginX,
+        context.characterPosition = CharacterPosition(Int(position.x.rounded(.down)) - context.windowOriginX,
                                      Int(position.y.rounded(.down)) - context.windowOriginY)
         context.characterDepth = position.z
     }
@@ -1696,7 +1703,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let width = highHalf(words[0]), height = lowHalf(words[0])
         let position = context.characterPosition
         if let position {
-            context.characterPosition = (position.x + highHalf(words[2]), position.y + lowHalf(words[2]))
+            context.characterPosition = CharacterPosition(position.x + highHalf(words[2]), position.y + lowHalf(words[2]))
         }
         guard let position, width > 0, height > 0, width <= 32 else { return }
         var rows = [UInt32]()
@@ -1717,7 +1724,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     private mutating func drawRasterBitmap(words: [ReceivedWord], frameBuffer: inout ExpressGraphicsFrameBuffer) {
         let width = Int(words[0].value >> 16), height = Int(words[0].value & 0xffff)
         guard let position = context.characterPosition else { return }
-        context.characterPosition = (position.x + Self.pixel(words[3].number), position.y + Self.pixel(words[4].number))
+        context.characterPosition = CharacterPosition(position.x + Self.pixel(words[3].number), position.y + Self.pixel(words[4].number))
         guard width > 0, height > 0, width <= 32 else { return }
         drawBitmap(rows: words.dropFirst(6).prefix(height).map { $0.value }, width: width,
                    left: context.windowOriginX + position.x - Self.pixel(words[1].number),
@@ -1742,5 +1749,27 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         }
         frameBuffer.noteChange()
         drawnPrimitiveCount += 1
+    }
+}
+
+// MARK: Saved states
+
+extension ExpressGraphicsGeometryCommandInterpreter {
+    mutating func transferState(_ state: MachineState) {
+        state("context", &context)
+        state("currentContextIdentifier", &currentContextIdentifier)
+        state("parkedContexts", &parkedContexts)
+        state("completedCommandCounts", &completedCommandCounts)
+        state("abandonedCommandCount", &abandonedCommandCount)
+        state("drawnPrimitiveCount", &drawnPrimitiveCount)
+        state("pendingCommandIndex", &pendingCommandIndex)
+        state("pendingCommandTotalWordCount", &pendingCommandTotalWordCount)
+        state("pendingWords", &pendingWords)
+        state("portIndex", &portIndex)
+        state("portWords", &portWords)
+        state("pixelDMAWrite", &pixelDMAWrite)
+        state("pixelWordsForDMARead", &pixelWordsForDMARead)
+        state("nextPixelWordForDMARead", &nextPixelWordForDMARead)
+        state("stagedPixelWords", &stagedPixelWords)
     }
 }

@@ -472,3 +472,47 @@ public final class LightEntryGraphics: MemoryMappedDevice, TimedDevice {
         executedCommandCounts[command, default: 0] += 1
     }
 }
+
+// MARK: Saved states
+
+extension LightEntryGraphics {
+    func transferState(_ state: MachineState) {
+        frameBufferLock.lock(); defer { frameBufferLock.unlock() }
+        state("overlayBuffer", &overlayBuffer)
+        state("clipIdentifierBuffer", &clipIdentifierBuffer)
+        state("frameBufferStorage", &frameBufferStorage)
+        state("paletteStorage", &paletteStorage)
+        state("commandRegister", &commandRegister)
+        state("xStartFixedPoint", &xStartFixedPoint)
+        state("yStartFixedPoint", &yStartFixedPoint)
+        state("colorFixedPoint", &colorFixedPoint)
+        state("xEnd", &xEnd)
+        state("yEnd", &yEnd)
+        state("backgroundColorIndex", &backgroundColorIndex)
+        state("xSave", &xSave)
+        state("currentXFixedPoint", &currentXFixedPoint)
+        state("currentYFixedPoint", &currentYFixedPoint)
+        state("currentColorFixedPoint", &currentColorFixedPoint)
+        state("zPatternBitIndex", &zPatternBitIndex)
+        state("lineStippleBitIndex", &lineStippleBitIndex)
+        state("lineStippleRestartIndex", &lineStippleRestartIndex)
+        state("functionSelect", &functionSelect)
+        state("drawingRegisterValues", &drawingRegisterValues)
+        state("configurationRegisterValues", &configurationRegisterValues)
+        state("videoControllerSystemControl", &videoControllerSystemControl)
+        state("videoControllerAddress", &videoControllerAddress)
+        state("videoControllerElements", &videoControllerElements)
+        state("colorMapWriteAddress", &colorMapWriteAddress)
+        state("colorMapReadAddress", &colorMapReadAddress)
+        state("colorMapWriteComponent", &colorMapWriteComponent)
+        state("colorMapReadComponent", &colorMapReadComponent)
+        state("colorMapPendingComponents", &colorMapPendingComponents)
+        state("colorMapPixelMask", &colorMapPixelMask)
+        state("colorMapControlRegisters", &colorMapControlRegisters)
+        state("overlayPalette", &overlayPalette)
+        state("nextVerticalRetraceInstructionCount", &nextVerticalRetraceInstructionCount)
+        state("verticalRetraceCount", &verticalRetraceCount)
+        state("executedCommandCounts", &executedCommandCounts)
+        if state.isLoading { generation &+= 1 }
+    }
+}

@@ -193,3 +193,18 @@ struct ExpressGraphicsFrameBuffer {
         changeCount &+= 1
     }
 }
+
+// MARK: Saved states
+
+extension ExpressGraphicsFrameBuffer {
+    mutating func transferState(_ state: MachineState) {
+        // The same whether Metal or the CPU draws.
+        if let renderer {
+            renderer.transferState(state)
+        } else {
+            state("pixels", &softwarePixelWords)
+            if hasDepthPlanes { state("depths", &softwareDepthWords) }
+        }
+        state("changeCount", &changeCount)
+    }
+}

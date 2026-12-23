@@ -19,6 +19,9 @@ usage: xiri [options]
   --memory <MB>          main memory size in megabytes (default 64)
   --arg <text>           extra argument passed to the kernel (repeatable)
   --env NAME=VALUE       set a firmware environment variable (repeatable)
+  --resume <folder>      go on with a machine saved from the Machine menu or with the control command save. It
+                         brings its own hardware, disks and network setup; add --window, sound options and so on.
+                         A disk written since then gets its old content back; the newer one is kept beside it
   --instructions <n>     stop after n instructions (default: run until halted)
   --input <text>         type this text into the console (\\n for return) instead of the terminal
   --when <trigger>=<text>  type <text> once the console has printed <trigger> (repeatable, in order)
@@ -38,6 +41,7 @@ usage: xiri [options]
                          (sound input),
                          digital-in <sound file>|loopback|off,
                          digital-out <file.wav>|off,
+                         save <folder> (the machine as it is now, for --resume), restore <folder>,
                          insert <image or folder> (put a disc in the CD-ROM drive), eject,
                          eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
@@ -125,9 +129,15 @@ var controlFileRemainder = ""
 var controlCommands = [String]()
 var controlWaitUntilInstructionCount: UInt64 = 0
 var triggeredInputs: [(trigger: String, text: String)] = []
+var savedMachine: SavedMachine?
+/// Options that describe the machine, which a saved one brings along.
+let hardwareOptions: Set = ["--kernel", "--prom", "--nvram", "--disk", "--cdrom", "--scsi", "--memory", "--arg", "--env", "--video", "--no-graphics",
+                            "--xs24", "--xs24z", "--xs24-probe", "--diskless", "--diskless-changes"]
+var usedOptions = Set<String>()
 var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
     let option = commandLineArguments.removeFirst()
+    usedOptions.insert(option)
     func nextValue() -> String {
         guard !commandLineArguments.isEmpty else { FileHandle.standardError.write("xiri: \(option) needs a value\n".data(using: .utf8)!); exit(2) }
         return commandLineArguments.removeFirst()
@@ -145,6 +155,10 @@ while !commandLineArguments.isEmpty {
         }
         let isCompactDisc = fields.count > 2 && fields[2] == "cdrom"
         configuration.scsiDevices.append((identifier, isCompactDisc ? discPath(fields[1]) : fields[1], isCompactDisc ? .compactDiscReader : .hardDisk))
+    case "--resume":
+        do { savedMachine = try SavedMachine(folder: nextValue()) } catch {
+            FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!); exit(1)
+        }
     case "--trace-scsi": configuration.tracesSCSI = true
     case "--memory": configuration.mainMemorySizeInMegabytes = UInt32(nextValue()) ?? 64
     case "--arg": configuration.kernelArguments.append(nextValue())
@@ -226,6 +240,27 @@ while !commandLineArguments.isEmpty {
     default:
         FileHandle.standardError.write("xiri: unknown option \(option)\n\(usageText)\n".data(using: .utf8)!)
         exit(2)
+    }
+}
+if let savedMachine {
+    if let option = usedOptions.intersection(hardwareOptions).sorted().first {
+        FileHandle.standardError.write("xiri: \(option) does not go with --resume: the saved machine brings its own hardware\n".data(using: .utf8)!)
+        exit(2)
+    }
+    do {
+        var saved = try savedMachine.makeConfiguration()
+        saved.tracesSCSI = configuration.tracesSCSI
+        saved.usesMetalRenderer = configuration.usesMetalRenderer
+        saved.tracesUnclaimedBusAccesses = configuration.tracesUnclaimedBusAccesses
+        saved.tracesFirmwareCalls = configuration.tracesFirmwareCalls
+        configuration = saved
+    } catch {
+        FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!); exit(1)
+    }
+    hasNetwork = hasNetwork && savedMachine.host.hasNetwork
+    if sharedFolder == nil, hasNetwork { (sharedFolder, sharesReadOnly) = (savedMachine.host.sharedFolder, savedMachine.host.sharesReadOnly) }
+    if networkForwards.isEmpty {
+        networkForwards = savedMachine.host.forwards.filter { $0.count == 2 }.map { .init(hostPort: $0[0], guestPort: $0[1]) }
     }
 }
 if configuration.usesExperimentalXS24 && !runsXS24Probe {
@@ -492,6 +527,7 @@ func flushConsoleOutput() {
 
 do {
     try machine.powerOn()
+    if let savedMachine { try restore(savedMachine) }
 } catch {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
@@ -611,6 +647,8 @@ func runControlCommands() {
         case "digital-in": connectDigitalInput(argument)
         case "digital-out": connectDigitalOutput(argument)
         case "listen": connectSoundInput(argument)
+        case "save": saveMachine(to: argument)
+        case "restore": restoreMachine(from: argument)
         case "insert", "eject":
             guard let drive = machine.compactDiscReader else {
                 FileHandle.standardError.write("xiri: there is no CD-ROM drive; start with --cdrom empty\n".data(using: .utf8)!)
@@ -632,7 +670,7 @@ func runControlCommands() {
 }
 
 func runEmulationAndReport() {
-    let startTime = Date()
+    let startTime = Date(), startCount = machine.processor.executedInstructionCount
     // Not the calendar clock: that one can be set back, and the guest would crawl until it caught up.
     let pacingStart = ProcessInfo.processInfo.systemUptime
     var executedSoFar: UInt64 = 0
@@ -640,6 +678,7 @@ func runEmulationAndReport() {
     while executedSoFar < instructionLimit {
         let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
         let stillRunning = machine.run(instructionCount: chunk)
+        EmulationThread.runWaitingWork()
         if controlFilePath != nil {
             if (executedSoFar / chunk) % 20 == 0 { readControlFile() }
             runControlCommands()
@@ -727,7 +766,7 @@ func runEmulationAndReport() {
         }
     }
     let elapsedSeconds = Date().timeIntervalSince(startTime)
-    let millionsPerSecond = Double(machine.processor.executedInstructionCount) / max(elapsedSeconds, 0.001) / 1e6
+    let millionsPerSecond = Double(machine.processor.executedInstructionCount - min(startCount, machine.processor.executedInstructionCount)) / max(elapsedSeconds, 0.001) / 1e6
     let reason = machine.stopReason ?? "instruction limit reached"
     FileHandle.standardError.write(String(format: "\r\nxiri: stopped (%@) after %llu instructions, %.1f MIPS, PC 0x%08x\r\n",
                                           reason, machine.processor.executedInstructionCount, millionsPerSecond, machine.processor.programCounter).data(using: .utf8)!)

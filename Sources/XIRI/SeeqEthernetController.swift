@@ -28,6 +28,11 @@ public protocol EthernetLink: AnyObject {
     func sendFrame(_ frame: [UInt8])
     /// The next frame that has arrived, if any.
     func receiveFrame() -> [UInt8]?
+    /// What the other end of the cable remembers of the guest.
+    func transferState(_ state: MachineState)
+}
+extension EthernetLink {
+    public func transferState(_ state: MachineState) {}
 }
 
 public final class SeeqEthernetController: TimedDevice {
@@ -282,5 +287,28 @@ public final class SeeqEthernetController: TimedDevice {
             finishTransmission(lastDescriptor: transmission.lastDescriptor)
         }
         if self[Channel.receiveStatus] & Channel.receiveActive != 0, instructionCount >= cableBusyUntil { receiveNextFrame() }
+    }
+}
+
+// MARK: Saved states
+
+extension SeeqEthernetController {
+    func transferState(_ state: MachineState) {
+        state("stationAddress", &stationAddress)
+        state("receiveCommand", &receiveCommand)
+        state("transmitCommand", &transmitCommand)
+        state("sentFrameCount", &sentFrameCount)
+        state("receivedFrameCount", &receivedFrameCount)
+        state("receiveStatus", &receiveStatus)
+        state("transmitStatus", &transmitStatus)
+        state("multicastFilter", &multicastFilter)
+        state("transmitControl", &transmitControl)
+        state("channelRegisters", &channelRegisters)
+        state("currentInstructionCount", &currentInstructionCount)
+        state("cableBusyUntil", &cableBusyUntil)
+        state("loopedBackFrames", &loopedBackFrames)
+        var sending = transmission.map { [$0.end, UInt64($0.lastDescriptor)] } ?? []
+        state("transmission", &sending)
+        if state.isLoading { transmission = sending.count == 2 ? (sending[0], UInt32(truncatingIfNeeded: sending[1])) : nil }
     }
 }

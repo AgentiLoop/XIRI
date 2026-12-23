@@ -15,7 +15,7 @@
 // boxes exclude their right and bottom edge.
 
 struct ExpressGraphicsWindowSystemCommandInterpreter {
-    enum Command: UInt32 {
+    enum Command: UInt32, Codable {
         case beginDrawing = 300
         case lineSegmentsWithoutLastPoint = 301
         case connectedLines = 302
@@ -763,5 +763,46 @@ struct ExpressGraphicsWindowSystemCommandInterpreter {
         }
         imageRowWords.removeAll(keepingCapacity: true)
         imageRowsDrawn += 1
+    }
+}
+
+// MARK: Saved states
+
+extension ExpressGraphicsWindowSystemCommandInterpreter {
+    mutating func transferState(_ state: MachineState) {
+        state("planeGroupMode", &planeGroupMode)
+        state("auxiliaryPlaneWriteMask", &auxiliaryPlaneWriteMask)
+        state("foregroundPixel", &foregroundPixel)
+        state("planeMask", &planeMask)
+        state("rasterOperation", &rasterOperation)
+        state("rasterOperationFlag", &rasterOperationFlag)
+        state("colorForSetBits", &colorForSetBits)
+        state("colorForClearBits", &colorForClearBits)
+        state("stippleDrawsClearBits", &stippleDrawsClearBits)
+        state("clippingIdentifierWrite", &clippingIdentifierWrite)
+        state("imagePixelFormat", &imagePixelFormat)
+        state("imageFirstPixelSlot", &imageFirstPixelSlot)
+        state("lineMode", &lineMode)
+        state("lineClipLeftX", &lineClipLeftX)
+        state("lineClipRightX", &lineClipRightX)
+        state("lineClipTopY", &lineClipTopY)
+        state("lineClipBottomY", &lineClipBottomY)
+        state("tileWidth", &tileWidth)
+        state("tileHeight", &tileHeight)
+        state("tilePixelFormat", &tilePixelFormat)
+        state("tileWords", &tileWords)
+        state("completedCommandCounts", &completedCommandCounts)
+        state("commandBeingReceived", &commandBeingReceived)
+        state("receivedWords", &receivedWords)
+        state("imageHeader", &imageHeader)
+        state("imageRowWords", &imageRowWords)
+        state("imageRowsDrawn", &imageRowsDrawn)
+        state("awaitsPixelRowsByDMA", &awaitsPixelRowsByDMA)
+        state("pixelWordsForDMARead", &pixelWordsForDMARead)
+        state("nextPixelWordForDMARead", &nextPixelWordForDMARead)
+        state("lastUnidentifiedSetupWords", &lastUnidentifiedSetupWords)
+        var point = previousLinePoint.map { [$0.x, $0.y] } ?? []
+        state("previousLinePoint", &point)
+        if state.isLoading { previousLinePoint = point.count == 2 ? (point[0], point[1]) : nil }
     }
 }

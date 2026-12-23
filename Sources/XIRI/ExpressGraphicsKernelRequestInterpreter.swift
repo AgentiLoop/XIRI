@@ -12,7 +12,7 @@
 // context state, so a context switch has nothing to save or restore.
 
 struct ExpressGraphicsKernelRequestInterpreter {
-    enum Request: UInt32 {
+    enum Request: UInt32, Codable {
         /// A code for the board and monitor, sent when a context is new.
         /// Nothing is waited for afterwards.
         case newContextBoardCode = 0x001
@@ -60,5 +60,18 @@ struct ExpressGraphicsKernelRequestInterpreter {
         receivedArguments.removeAll(keepingCapacity: true)
         completedRequestCounts[request, default: 0] += 1
         return .completed(request)
+    }
+}
+
+// MARK: Saved states
+
+extension ExpressGraphicsKernelRequestInterpreter {
+    mutating func transferState(_ state: MachineState) {
+        state("completedRequestCounts", &completedRequestCounts)
+        state("requestBeingReceived", &requestBeingReceived)
+        state("receivedArguments", &receivedArguments)
+        var context = currentContext.map { [$0.identifier, $0.state, $0.mode] } ?? []
+        state("currentContext", &context)
+        if state.isLoading { currentContext = context.count == 3 ? (context[0], context[1], context[2]) : nil }
     }
 }

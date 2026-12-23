@@ -6,9 +6,9 @@
 
 import Foundation
 
-struct CompactDiscPlayer {
+struct CompactDiscPlayer: Codable {
     /// Values are SCSI-2's audio status codes.
-    enum State: UInt8 { case playing = 0x11, paused = 0x12, completed = 0x13, idle = 0x15 }
+    enum State: UInt8, Codable { case playing = 0x11, paused = 0x12, completed = 0x13, idle = 0x15 }
 
     private(set) var state = State.idle
     /// The sector under the laser.

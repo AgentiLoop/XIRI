@@ -691,3 +691,15 @@ final class ExpressGraphicsMetalRenderer {
     }
     """
 }
+
+// MARK: Saved states
+
+extension ExpressGraphicsMetalRenderer {
+    func transferState(_ state: MachineState) {
+        _ = finishedPixelWords() // Nothing is under way after this.
+        let count = Self.width * Self.height
+        state.memory("pixels", pixelBuffer.contents().assumingMemoryBound(to: UInt32.self), count: count)
+        if depthBuffer.length >= count * 4 { state.memory("depths", depthBuffer.contents().assumingMemoryBound(to: UInt32.self), count: count) }
+        if state.isLoading { memset(paintedBuffer.contents(), 1, paintedBuffer.length) }
+    }
+}

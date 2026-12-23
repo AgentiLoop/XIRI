@@ -135,3 +135,16 @@ struct ExpressGraphicsColorMappingController {
         return true
     }
 }
+
+// MARK: Saved states
+
+extension ExpressGraphicsColorMappingController {
+    mutating func transferState(_ state: MachineState) {
+        state("addressPointer", &addressPointer)
+        state("miscellaneousRegisters", &miscellaneousRegisters)
+        state("displayModes", &displayModes)
+        state("colorLookupTable", &colorLookupTable)
+        state("pendingColorComponents", &pendingColorComponents)
+        state("colorComponentToReadNext", &colorComponentToReadNext)
+    }
+}

@@ -254,3 +254,31 @@ public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevi
         }
     }
 }
+
+// MARK: Saved states
+
+extension SerialChannel {
+    func transferState(_ state: MachineState) {
+        hostInputLock.lock(); defer { hostInputLock.unlock() }
+        state("writeRegisters", &writeRegisters)
+        state("writeRegisterSevenPrime", &writeRegisterSevenPrime)
+        state("registerPointer", &registerPointer)
+        state("receiveQueue", &receiveQueue)
+        state("hostInputQueue", &hostInputQueue)
+        state("currentInstructionCount", &currentInstructionCount)
+        state("nextCharacterInstructionCount", &nextCharacterInstructionCount)
+        state("transmitInterruptPending", &transmitInterruptPending)
+        state("receiveInterruptPending", &receiveInterruptPending)
+        state("externalStatusInterruptPending", &externalStatusInterruptPending)
+    }
+}
+
+// MARK: Saved states
+
+extension SerialCommunicationsController {
+    func transferState(_ state: MachineState) {
+        state("interruptVector", &interruptVector)
+        state.group("channelA") { channelA.transferState(state) }
+        state.group("channelB") { channelB.transferState(state) }
+    }
+}

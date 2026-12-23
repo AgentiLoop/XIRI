@@ -6,7 +6,7 @@
 // libGLcore. Volume (0x0c4...0x0cc) and CMYK pixel modes are not modelled.
 
 extension ExpressGraphicsGeometryCommandInterpreter {
-    struct PixelDMAWrite {
+    struct PixelDMAWrite: Codable {
         let x: Int, y: Int, width: Int, height: Int, wordsPerRow: Int
         let pixelsPerWord: Int
         /// 0x0b8 sends the bottom row first and repeats each pixel.

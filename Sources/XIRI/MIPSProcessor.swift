@@ -431,3 +431,62 @@ public final class MIPSProcessor {
         return try? translateThroughSegmentsAndTLB(virtualAddress, isStore: false, cacheSlot: cacheSlot, cacheTag: (virtualAddress >> 12) &+ 1)
     }
 }
+
+// MARK: Saved states
+
+extension MIPSProcessor {
+    func transferState(_ state: MachineState) {
+        state.memory("generalRegisters", generalRegisters, count: 32)
+        state.memory("floatingPointRegisters", floatingPointRegisters, count: 32)
+        for index in translationEntries.indices {
+            state.group("translationEntries\(index)") { translationEntries[index].transferState(state) }
+        }
+        state("multiplyDivideHigh", &multiplyDivideHigh)
+        state("multiplyDivideLow", &multiplyDivideLow)
+        state("programCounter", &programCounter)
+        state("nextProgramCounter", &nextProgramCounter)
+        state("nextInstructionIsInDelaySlot", &nextInstructionIsInDelaySlot)
+        state("currentInstructionIsInDelaySlot", &currentInstructionIsInDelaySlot)
+        state("loadLinkedBit", &loadLinkedBit)
+        state("currentInstructionAddress", &currentInstructionAddress)
+        state("cp0Index", &cp0Index)
+        state("cp0EntryLow0", &cp0EntryLow0)
+        state("cp0EntryLow1", &cp0EntryLow1)
+        state("cp0Context", &cp0Context)
+        state("cp0PageMask", &cp0PageMask)
+        state("cp0Wired", &cp0Wired)
+        state("cp0BadVirtualAddress", &cp0BadVirtualAddress)
+        state("cp0Count", &cp0Count)
+        state("cp0EntryHigh", &cp0EntryHigh)
+        state("cp0Compare", &cp0Compare)
+        state("cp0Status", &cp0Status)
+        state("cp0Cause", &cp0Cause)
+        state("cp0ExceptionProgramCounter", &cp0ExceptionProgramCounter)
+        state("cp0ProcessorIdentification", &cp0ProcessorIdentification)
+        state("cp0Configuration", &cp0Configuration)
+        state("cp0LoadLinkedAddress", &cp0LoadLinkedAddress)
+        state("cp0WatchLow", &cp0WatchLow)
+        state("cp0WatchHigh", &cp0WatchHigh)
+        state("cp0ExtendedContext", &cp0ExtendedContext)
+        state("cp0ErrorCorrection", &cp0ErrorCorrection)
+        state("cp0CacheError", &cp0CacheError)
+        state("cp0TagLow", &cp0TagLow)
+        state("cp0TagHigh", &cp0TagHigh)
+        state("cp0ErrorExceptionProgramCounter", &cp0ErrorExceptionProgramCounter)
+        state("secondaryCacheStoredTags", &secondaryCacheStoredTags)
+        state("floatingPointControlStatus", &floatingPointControlStatus)
+        state("executedInstructionCount", &executedInstructionCount)
+        state("countRegisterHalfCycleToggle", &countRegisterHalfCycleToggle)
+        if state.isLoading { flushTranslationCache() }
+    }
+}
+
+extension TranslationLookasideEntry {
+    mutating func transferState(_ state: MachineState) {
+        state("pageMask", &pageMask)
+        state("virtualPageNumberPairAndAddressSpace", &virtualPageNumberPairAndAddressSpace)
+        state("evenPageEntryLow", &evenPageEntryLow)
+        state("oddPageEntryLow", &oddPageEntryLow)
+        state("isGlobal", &isGlobal)
+    }
+}

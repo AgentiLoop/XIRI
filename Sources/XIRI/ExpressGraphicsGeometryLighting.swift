@@ -9,7 +9,7 @@
 import Foundation
 
 extension ExpressGraphicsGeometryCommandInterpreter {
-    struct Light {
+    struct Light: Codable {
         var ambient = SIMD3<Float>(repeating: 0)
         var diffuse = SIMD3<Float>(repeating: 0)
         var specular = SIMD3<Float>(repeating: 0)

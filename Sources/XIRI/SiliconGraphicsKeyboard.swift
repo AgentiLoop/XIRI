@@ -102,3 +102,11 @@ public final class SiliconGraphicsKeyboard {
         return table
     }()
 }
+
+// MARK: Saved states
+
+extension SiliconGraphicsKeyboard {
+    func transferState(_ state: MachineState) {
+        state("dipSwitches", &dipSwitches)
+    }
+}

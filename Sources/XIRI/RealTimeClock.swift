@@ -64,3 +64,12 @@ public final class RealTimeClock: MemoryMappedDevice {
         return true
     }
 }
+
+// MARK: Saved states
+
+extension RealTimeClock {
+    func transferState(_ state: MachineState) {
+        state("clockRegisters", &clockRegisters)
+        state("batteryBackedRAM", &batteryBackedRAM)
+    }
+}

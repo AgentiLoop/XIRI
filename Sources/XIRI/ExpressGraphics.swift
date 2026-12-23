@@ -543,3 +543,35 @@ public final class ExpressGraphics: MemoryMappedDevice, TimedDevice {
         return handled
     }
 }
+
+// MARK: Saved states
+
+extension ExpressGraphics {
+    func transferState(_ state: MachineState) {
+        displayStateLock.lock(); defer { displayStateLock.unlock() }
+        state("verticalRetraceCount", &verticalRetraceCount)
+        state("nextVerticalBlankingInstructionCount", &nextVerticalBlankingInstructionCount)
+        state("verticalBlankingEndInstructionCount", &verticalBlankingEndInstructionCount)
+        state("sharedMemory", &sharedMemory)
+        state("hq2Microcode", &hq2Microcode)
+        state("boardConfiguration", &boardConfiguration)
+        state("videoControllerResetAsserted", &videoControllerResetAsserted)
+        state("clockProgram", &clockProgram)
+        state("clockShiftRegister", &clockShiftRegister)
+        state("clockBitCount", &clockBitCount)
+        state("colorChannels", &colorChannels)
+        state("textportCommandInterpreter", &textportCommandInterpreter)
+        state("microcodeAwaitsStartArgument", &microcodeAwaitsStartArgument)
+        state("microcodeStartArgument", &microcodeStartArgument)
+        state.group("frameBuffer") { frameBuffer.transferState(state) }
+        state.group("videoTimingController") { videoTimingController.transferState(state) }
+        for index in colorMappingControllers.indices {
+            state.group("colorMappingControllers\(index)") { colorMappingControllers[index].transferState(state) }
+        }
+        state.group("commandEngine") { commandEngine.transferState(state) }
+        state.group("kernelRequestInterpreter") { kernelRequestInterpreter.transferState(state) }
+        state.group("windowSystemCommandInterpreter") { windowSystemCommandInterpreter.transferState(state) }
+        state.group("geometryCommandInterpreter") { geometryCommandInterpreter.transferState(state) }
+        if state.isLoading { displayGeneration &+= 1 }
+    }
+}

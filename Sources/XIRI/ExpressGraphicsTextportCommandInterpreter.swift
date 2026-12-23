@@ -11,8 +11,8 @@
 // sent by a text console and their arguments are not documented, so they stay
 // unsupported, as does every other FIFO word index.
 
-struct ExpressGraphicsTextportCommandInterpreter {
-    enum Command: UInt32 {
+struct ExpressGraphicsTextportCommandInterpreter: Codable {
+    enum Command: UInt32, Codable {
         case initialize = 401
         case setColorIndex = 402
         case drawPoint = 404

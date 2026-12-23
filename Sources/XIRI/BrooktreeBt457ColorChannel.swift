@@ -6,7 +6,7 @@
 // (both BSD-3-Clause). Facts only, no code copied.
 // Rejecting reserved addresses and zeroed power-on contents are model choices.
 
-struct BrooktreeBt457ColorChannel {
+struct BrooktreeBt457ColorChannel: Codable {
     enum Port: UInt32 {
         case addressRegister = 0x00
         case paletteMemory = 0x04

@@ -218,7 +218,10 @@ final class SharedFolderTree: NetworkFileTree {
         }
     }
 
-    private struct Listing { var entries = [(cookie: Int, name: String, fileNumber: UInt32)](), lastCookie = 2 }
+    private struct Listing: Codable {
+        struct Entry: Codable { var cookie: Int, name: String, fileNumber: UInt32 }
+        var entries = [Entry](), lastCookie = 2
+    }
     /// A name keeps its cookie while a directory is read in steps, whatever
     /// comes and goes in it. The directories read last are remembered.
     private var listings = [Int: Listing](), listedDirectories = [Int]()
@@ -238,10 +241,10 @@ final class SharedFolderTree: NetworkFileTree {
             }
         }
         var listing = listings[number] ?? Listing()
-        listing.entries = listing.entries.compactMap { entry in present.removeValue(forKey: entry.name).map { (entry.cookie, entry.name, $0) } }
+        listing.entries = listing.entries.compactMap { entry in present.removeValue(forKey: entry.name).map { Listing.Entry(cookie: entry.cookie, name: entry.name, fileNumber: $0) } }
         for name in present.keys.sorted() {
             listing.lastCookie += 1
-            listing.entries.append((listing.lastCookie, name, present[name]!))
+            listing.entries.append(Listing.Entry(cookie: listing.lastCookie, name: name, fileNumber: present[name]!))
         }
         listings[number] = listing
         listedDirectories.removeAll { $0 == number }
@@ -382,5 +385,18 @@ final class SharedFolderTree: NetworkFileTree {
             numbers[other] = nil
             (numbers[moved], paths[number]) = (number, moved)
         }
+    }
+}
+
+// MARK: Saved states
+
+extension SharedFolderTree {
+    func transferState(_ state: MachineState) {
+        state("paths", &paths)
+        state("nextNumber", &nextNumber)
+        state("listings", &listings)
+        state("listedDirectories", &listedDirectories)
+        guard state.isLoading else { return }
+        numbers = Dictionary(paths.map { ($0.value, $0.key) }, uniquingKeysWith: max)
     }
 }

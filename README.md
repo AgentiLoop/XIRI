@@ -193,6 +193,22 @@ The kernel of IRIX 5.3 has the client side built in; the NFS product is not need
 
 Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
 
+## Saving and resuming
+
+A running machine can be put away and go on later exactly where it was, in the middle of whatever it is doing. *Save State…* in the Machine menu keeps it in a folder, `name.xiristate`; *Save State and Quit…* also ends XIRI. To go on:
+
+```sh
+.build/release/xiri --resume name.xiristate --window
+```
+
+- A saved machine brings its own hardware, disks, CD, network setup and shared folder, so leave out `--prom`, `--disk` and the like. It needs the PROM file in its old place. Give window, sound and debugging options as always.
+- *Restore State…* goes back to a saved machine within a running one that is built the same. Without a window, use `save <folder>` and `restore <folder>` in the control file.
+- **Hard disks go back too.** Each folder holds a copy of the disk as it was; on an APFS volume that takes no time and little room. If the disk has been written since, it gets its old content back, and the newer one is kept beside it as `disk.img.before-<date>`. Delete those when you no longer need them.
+- Connections to other computers end, as if those had restarted. The shared folder shows the Mac's files as they are now.
+- IRIX's clock goes on from the time of saving. Set it with `date` if that matters.
+
+Machines started with `--diskless` cannot be saved. A new version of XIRI may refuse older saved machines; shut IRIX down properly for anything you want to keep for long.
+
 ## Changing CDs
 
 A disc can be changed while IRIX runs. Start with `--cdrom image.iso`, or with `--cdrom empty` for a drive without a disc: IRIX looks for drives only when it starts. Then
@@ -223,6 +239,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | Option | Purpose |
 |---|---|
 | `--cdrom /path/to/install.iso` | Attach a guest install CD image, a folder of songs, or `empty` for a drive without a disc |
+| `--resume /path/to/name.xiristate` | Go on with a saved machine |
 | `--memory 64` | Set main memory in MB |
 | `--dump-state` | Print processor and device state on exit |
 | `--instructions N` | Stop after a bounded instruction count |
@@ -235,7 +252,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 
-Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
+Headless runs are useful for regression testing, but omit `--window` only intentionally. Control-file commands include `wait`, `type`, `serial`, `shot`, `save`, `restore`, `insert`, `eject`, `record`, and `gr2log`. See the CLI help for syntax and units. A screenshot or a returned finish call alone does not prove a complete, correct frame.
 
 ## License and guest software
 

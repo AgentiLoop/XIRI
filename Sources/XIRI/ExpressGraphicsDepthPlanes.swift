@@ -8,7 +8,7 @@
 // the rounding, are model choices. The Metal shader (gr2Passes) repeats this
 // file's arithmetic exactly.
 
-struct ExpressGraphicsDepthStyle: Equatable {
+struct ExpressGraphicsDepthStyle: Equatable, Codable {
     var testsDepth = false, testsStencil = false
     /// Colours go to these planes, under the depth write mask, as well as
     /// to the picture under its own.
@@ -77,7 +77,7 @@ struct ExpressGraphicsDepthStyle: Equatable {
 }
 
 /// The depth of a primitive as a function of the pixel.
-struct ExpressGraphicsDepthPlane: Equatable {
+struct ExpressGraphicsDepthPlane: Equatable, Codable {
     var originX: Float = 0, originY: Float = 0
     var depth: Float
     var slopeX: Float = 0, slopeY: Float = 0
