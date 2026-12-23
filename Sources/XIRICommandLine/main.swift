@@ -545,7 +545,11 @@ func writeConsole(_ bytes: [UInt8]) {
 }
 var pendingOutput = [UInt8]()
 var recentConsoleText = [UInt8]()
+let standardInputIsTerminal = isatty(STDIN_FILENO) != 0 && scriptedInput == nil
 machine.consoleSerialChannel.transmittedByteHandler = { byte in
+    let answers = SerialConsole.shared.receive(byte)
+    // A real terminal answers for itself, and a script expects none.
+    if !answers.isEmpty, showsWindow, !standardInputIsTerminal, scriptedInput == nil { machine.consoleSerialChannel.enqueueHostInput(answers) }
     pendingOutput.append(byte)
     if !triggeredInputs.isEmpty {
         recentConsoleText.append(byte)
@@ -600,7 +604,6 @@ if let code = stopExceptionCode {
 
 // Terminal input: raw mode on an interactive terminal, scripted text otherwise.
 var savedTerminalAttributes = termios()
-let standardInputIsTerminal = isatty(STDIN_FILENO) != 0 && scriptedInput == nil
 if let text = scriptedInput {
     machine.consoleSerialChannel.enqueueHostInput(Array(text.utf8))
 } else if standardInputIsTerminal {

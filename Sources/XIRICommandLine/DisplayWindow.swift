@@ -300,6 +300,8 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             machineMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         machineMenu.addItem(.separator())
+        machineMenu.addItem(withTitle: "Serial Console", action: #selector(showSerialConsole), keyEquivalent: "t").target = self
+        machineMenu.addItem(.separator())
         machineMenu.addItem(withTitle: "Show Prints", action: #selector(showPrints), keyEquivalent: "").target = self
         machineMenu.addItem(withTitle: "Choose Folder for Prints…", action: #selector(choosePrintFolder), keyEquivalent: "").target = self
         // Neither can reach the guest.
@@ -308,6 +310,8 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Copy", action: #selector(IndigoScreenView.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(IndigoScreenView.paste(_:)), keyEquivalent: "v")
+        // Of the serial console; the guest's screen has no such thing.
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let discMenu = NSMenu(title: "CD-ROM")
         discMenu.addItem(withTitle: "Insert Disc Image…", action: #selector(chooseDisc), keyEquivalent: "").target = self
         ejectItem.target = self
@@ -335,6 +339,13 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     @objc private func openLibrary() {
         screenView.releaseMouseCapture()
         MachineLibraryWindow.open()
+    }
+
+    private lazy var serialConsole = SerialConsoleWindow(machine: screenView.machine, title: "\(machineTitle) — Serial Console")
+
+    @objc private func showSerialConsole() {
+        screenView.releaseMouseCapture()
+        serialConsole.show()
     }
 
     // MARK: Ending

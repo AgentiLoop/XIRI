@@ -45,7 +45,7 @@ public final class SavedMachine {
     public static let folderExtension = "xiristate"
     private static let signature = Data("XIRI state 1\n".utf8)
 
-    let folder: String
+    public let folder: String
     let hardware: Hardware
     public let host: HostConnections
     public let date: Date

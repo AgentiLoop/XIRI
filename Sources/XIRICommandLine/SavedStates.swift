@@ -32,6 +32,7 @@ nonisolated(unsafe) var restoreNotes = [String]()
         if disklessTree != nil { throw SavedMachineError("a machine started with --diskless cannot be saved") }
         try SavedMachine.save(machine, host: host, to: folder) { unfinished in
             _ = ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: unfinished + "/screen.png")
+            SerialConsole.shared.save(toFolder: unfinished)
         }
         report(String(format: "saved the machine to %@ in %.1f s", folder, Date().timeIntervalSince(start)))
         return nil
@@ -55,6 +56,7 @@ nonisolated(unsafe) var restoreNotes = [String]()
 
 func restore(_ saved: SavedMachine) throws {
     let notes = try saved.restore(into: machine)
+    SerialConsole.shared.restore(fromFolder: saved.folder)
     let formatter = DateFormatter()
     formatter.dateStyle = .medium
     formatter.timeStyle = .short

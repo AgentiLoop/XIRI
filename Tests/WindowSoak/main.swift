@@ -1,5 +1,5 @@
 // Runs IRIX behind the real IndigoScreenView without a visible window, opens programs at random and checks that X answers and the picture stays live.
-// Build: swiftc -O -I .build/release Tests/WindowSoak/main.swift Sources/XIRICommandLine/{ClipboardSharing,DisplayWindow,MachineLibrary,MachineLibraryWindow,PrintOutput,ScreenshotWriter}.swift .build/release/libXIRI.a -o soak
+// Build: swiftc -O -I .build/release Tests/WindowSoak/main.swift Sources/XIRICommandLine/{ClipboardSharing,DisplayWindow,MachineLibrary,MachineLibraryWindow,PrintOutput,ScreenshotWriter,SerialConsoleWindow}.swift .build/release/libXIRI.a -o soak
 // Use copies of the disk and NVRAM: PROM NVRAM DISK PICTURE-PREFIX paced|fast SECONDS lg1|xs24|xs24z SEED. The disk needs a guest account without a password.
 import AppKit
 import XIRI

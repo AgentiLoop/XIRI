@@ -33,7 +33,8 @@ This makes a double-clickable **XIRI.app**; drag it to Applications if you like.
 - **Closing the window or quitting** offers to save the machine as it is; next time it goes on from there with *Continue*. *Turn Off* is like pulling the plug, so shut IRIX down first.
 - **Several machines** can run at once: *Open Another Machine…* in the XIRI menu. Two machines cannot use the same hard disk at the same time.
 - Each machine has a folder in `~/Library/Application Support/XIRI/Machines` with its settings, NVRAM, saved state and any disk XIRI made for it.
-- The serial console, network boot, port forwarding, diskless machines and the debugging options need the [command line](#run-in-a-visible-window). `XIRI.app/Contents/MacOS/xiri` with options is the same program.
+- *Serial Console* in the Machine menu opens [IRIX's second way in](#the-serial-console).
+- Network boot, port forwarding, diskless machines and the debugging options need the [command line](#run-in-a-visible-window). `XIRI.app/Contents/MacOS/xiri` with options is the same program.
 - The app is built for your Mac's processor and signed only for use on it. Set `SIGN_ID` to a Developer ID identity to sign it with that; notarizing is up to you.
 
 ### Installing IRIX on a new disk
@@ -213,6 +214,17 @@ The kernel of IRIX 5.3 has the client side built in; the NFS product is not need
 
 
 Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
+
+## The serial console
+
+*Machine > Serial Console* (⌘T) opens a terminal on the Indigo's first serial port, in the app and with `--window`. IRIX has a login there whatever its graphics screen is doing, and expects the VT100 that this is, so `vi` and other full-screen programs work: press Return at `TERM = (vt100)`.
+
+- It listens from the start, so the window also shows what came before you opened it. Scroll, or use Page Up, Page Down, Home and End, to look back up to 10,000 lines.
+- Drag or double-click to mark text, then ⌘C; ⌘V types the Mac's text. Neither needs the network.
+- It always has 80 columns and 24 lines; a larger window has larger characters.
+- A saved machine keeps the text. Closing the window changes nothing in IRIX.
+
+With the command line, the terminal XIRI runs in is connected to the same port.
 
 ## Copy and paste
 
