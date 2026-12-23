@@ -222,6 +222,12 @@ final class ExpressGraphicsMetalRendererTests: XCTestCase {
             }
         case 9:
             // A row of pixels through the FIFO, zoomed, in either direction.
+            send(0x0a7, [number(0...3)])
+            send(0x0a8, [number(0...31)])
+            send(0x0a9, [number(0...2) == 0 ? 1 : 0])
+            send(0x0aa, [number(0...2) == 0 ? anyWord() : 0])
+            send(0x0ab, [number(0...2) == 0 ? anyWord() : 1])
+            send(0x0d1, [number(0...1) == 0 ? anyWord() : 0])
             port(0x0bb, [0, fraction(1...3.9), 1])
             send(0x0b1, [0])
             send(0x071, (0..<16).map { _ in anyWord() })

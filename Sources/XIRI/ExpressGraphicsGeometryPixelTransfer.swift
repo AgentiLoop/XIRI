@@ -3,7 +3,11 @@
 // both directions, through the readback mailbox, and copies on the screen.
 // Formats and row orders: techomancer/gr2 HQ2.h ("Readback and pixel
 // transfers", "FIFO pixel writes"; BSD-3-Clause, facts only) and IRIX 5.3's
-// libGLcore. Volume (0x0c4...0x0cc) and CMYK pixel modes are not modelled.
+// libGLcore; IRIS GL's settings from its libgl and SGI's manual page
+// pixmode(3G). The library itself shifts, turns and unpacks what is not one
+// of the board's packings. Not modelled: volumes, CMYK and warped rectangles
+// (0x0be...0x0cc, 0x0d2, 0x0d6...0x0da), which only calls SGI never
+// documented (gl_misc, pixmodef) can ask for.
 
 extension ExpressGraphicsGeometryCommandInterpreter {
     struct PixelDMAWrite: Codable {
@@ -14,17 +18,63 @@ extension ExpressGraphicsGeometryCommandInterpreter {
         var receivedWordCount = 0
     }
 
-    /// 0x0a7: 0 one pixel a word, 1 two, 2 four, the first in the most
-    /// significant bits. nil for any other value.
+    /// 0x0a7: 0 one pixel a word, 1 two, 2 four, 3 thirty-two, the first in
+    /// the most significant bits. nil for any other value.
     private var packedPixelsPerWord: Int? {
-        let packing = context.keptStateWords[0x0a7]?.first ?? 0
-        return packing <= 2 ? 1 << Int(packing) : nil
+        switch context.keptStateWords[0x0a7]?.first ?? 0 {
+        case 0: return 1
+        case 1: return 2
+        case 2: return 4
+        case 3: return 32
+        default: return nil
+        }
+    }
+
+    /// 0x0a8, IRIS GL's PM_OFFSET: how many pixels of a row's first word to
+    /// leave out. The library names the first byte, or for one-bit pixels
+    /// the first bit, of 31 for the leftmost.
+    private var skippedPixelCount: Int {
+        let place = Int((context.keptStateWords[0x0a8]?.first ?? 0) & 31), pixelsPerWord = packedPixelsPerWord ?? 1
+        return pixelsPerWord == 32 ? (context.keptStateWords[0x0a8] == nil ? 0 : 31 - place) : (place & 3) * pixelsPerWord / 4
     }
 
     private static func packedPixel(_ word: UInt32, slot: Int, pixelsPerWord: Int) -> UInt32 {
         guard pixelsPerWord > 1 else { return word }
         let bits = UInt32(32 / pixelsPerWord)
         return (word >> (32 - bits * UInt32(slot + 1))) & (1 << bits - 1)
+    }
+
+    /// 0x0aa and 0x0ab: what a pixel becomes by its lowest bit (PM_EXPAND).
+    /// The library sends 0 and 1 to turn that off.
+    private func expanded(_ pixel: UInt32) -> UInt32 {
+        let clear = context.keptStateWords[0x0aa]?.first ?? 0, set = context.keptStateWords[0x0ab]?.first ?? 1
+        return (clear, set) == (0, 1) ? pixel : pixel & 1 == 0 ? clear : set
+    }
+
+    /// 0x0a9 makes the pixels depths (PM_ZDATA), signed numbers of 24 bits.
+    /// To those that come by DMA the board adds 0x0d1 (PM_ADD24), held at the
+    /// limits. The library has already added it to colours and to depths it
+    /// sends through the FIFO, although it sends 0x0d1 for them, too.
+    private func depth(ofPixel pixel: UInt32, addsOffset: Bool) -> ExpressGraphicsDepthPlane {
+        let added = addsOffset ? Int32(bitPattern: context.keptStateWords[0x0d1]?.first ?? 0) : 0
+        let sum = Int(Int32(bitPattern: pixel << 8) >> 8) + Int(Int32(bitPattern: UInt32(bitPattern: added) << 8) >> 8)
+        return ExpressGraphicsDepthPlane(depth: Float(min(0x7f_ffff, max(-0x80_0000, sum))))
+    }
+
+    private var pixelsAreDepths: Bool { (context.keptStateWords[0x0a9]?.first ?? 0) != 0 }
+
+    /// One pixel of a rectangle from memory, on a row of the screen.
+    private func drawPixelRun(y: Int, fromX: Int, toX: Int, pixel: UInt32, arrivesByDMA: Bool,
+                              frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        let pixel = expanded(pixel)
+        guard pixelsAreDepths else {
+            drawRun(y: y, fromX: fromX, toX: toX, color: color(ofPixel: pixel), content: .colorRectangle, frameBuffer: &frameBuffer)
+            return
+        }
+        // Without the Z option there is nowhere to put them.
+        guard hasDepthPlanes else { return }
+        drawRun(y: y, fromX: fromX, toX: toX, color: .zero, depth: depth(ofPixel: pixel, addsOffset: arrivesByDMA), content: .depthRectangle,
+                frameBuffer: &frameBuffer)
     }
 
     /// Alpha, blue, green and red from the top byte down, or a colour index.
@@ -61,18 +111,23 @@ extension ExpressGraphicsGeometryCommandInterpreter {
         let firstColumn = transfer.receivedWordCount % transfer.wordsPerRow * transfer.pixelsPerWord
         let bottom = context.windowOriginY + transfer.y
             + (transfer.bottomRowFirst ? row : transfer.height - 1 - row) * transfer.zoomY
-        for slot in 0..<transfer.pixelsPerWord where firstColumn + slot < transfer.width {
-            let left = context.windowOriginX + transfer.x + (firstColumn + slot) * transfer.zoomX
-            let color = color(ofPixel: Self.packedPixel(word, slot: slot, pixelsPerWord: transfer.pixelsPerWord))
+        let columns = (firstColumn - skippedPixelCount)..<(firstColumn - skippedPixelCount + transfer.pixelsPerWord)
+        for (slot, column) in columns.enumerated() where (0..<transfer.width).contains(column) {
+            let left = context.windowOriginX + transfer.x + column * transfer.zoomX
+            let pixel = Self.packedPixel(word, slot: slot, pixelsPerWord: transfer.pixelsPerWord)
             for y in bottom..<(bottom + transfer.zoomY) {
-                drawRun(y: y, fromX: left, toX: left + transfer.zoomX, color: color, frameBuffer: &frameBuffer)
+                drawPixelRun(y: y, fromX: left, toX: left + transfer.zoomX, pixel: pixel, arrivesByDMA: true, frameBuffer: &frameBuffer)
             }
         }
         transfer.receivedWordCount += 1
         let completed = transfer.receivedWordCount == transfer.height * transfer.wordsPerRow
         pixelDMAWrite = completed ? nil : transfer
         frameBuffer.noteChange()
-        if completed { drawnPrimitiveCount += 1 }
+        if completed {
+            drawnPrimitiveCount += 1
+            let left = context.windowOriginX + transfer.x, bottom = context.windowOriginY + transfer.y
+            trackScreenBox(left: left, bottom: bottom, right: left + transfer.width * transfer.zoomX, top: bottom + transfer.height * transfer.zoomY)
+        }
         return completed
     }
 
@@ -81,24 +136,28 @@ extension ExpressGraphicsGeometryCommandInterpreter {
     /// vertical zoom and leaves the horizontal one to the board.
     mutating func drawStagedPixels(words: [ReceivedWord], frameBuffer: inout ExpressGraphicsFrameBuffer) -> Bool {
         guard let pixelsPerWord = packedPixelsPerWord else { return false }
-        let count = min(max(words[2].integer, 0), stagedPixelWords.count * pixelsPerWord), zoomX = zoom(1)
+        let skipped = skippedPixelCount, zoomX = zoom(1)
+        let count = min(max(words[2].integer, 0), max(0, stagedPixelWords.count * pixelsPerWord - skipped))
         let x = context.windowOriginX + words[0].integer, y = context.windowOriginY + words[1].integer
         let runsLeft = words[4].value != 0
         for index in 0..<count {
             // From left to right on the screen in either direction.
             let source = runsLeft ? count - 1 - index : index
-            let pixel = Self.packedPixel(stagedPixelWords[source / pixelsPerWord], slot: source % pixelsPerWord,
+            let pixel = Self.packedPixel(stagedPixelWords[(source + skipped) / pixelsPerWord], slot: (source + skipped) % pixelsPerWord,
                                          pixelsPerWord: pixelsPerWord)
             let left = runsLeft ? x - (source + 1) * zoomX + 1 : x + source * zoomX
-            drawRun(y: y, fromX: left, toX: left + zoomX, color: color(ofPixel: pixel), frameBuffer: &frameBuffer)
+            drawPixelRun(y: y, fromX: left, toX: left + zoomX, pixel: pixel, arrivesByDMA: false, frameBuffer: &frameBuffer)
         }
+        let first = runsLeft ? x - count * zoomX + 1 : x
+        trackScreenBox(left: first, bottom: y, right: first + count * zoomX, top: y + 1)
         frameBuffer.noteChange()
         drawnPrimitiveCount += 1
         return true
     }
 
     /// 0x0ba: 0; source y, destination y, height, source x, destination x,
-    /// width. Reads the read buffer and draws each pixel zoomed.
+    /// width. Reads the read buffer and draws each pixel zoomed. SGI's manual
+    /// says that pixmode has no effect here on this board.
     mutating func copyPixels(words: [ReceivedWord], frameBuffer: inout ExpressGraphicsFrameBuffer) {
         let width = min(max(words[6].integer, 0), ExpressGraphicsFrameBuffer.width)
         let height = min(max(words[3].integer, 0), ExpressGraphicsFrameBuffer.height)
@@ -112,10 +171,12 @@ extension ExpressGraphicsGeometryCommandInterpreter {
                 for column in 0..<width {
                     let left = context.windowOriginX + words[5].integer + column * zoomX
                     drawRun(y: y, fromX: left, toX: left + zoomX, color: color(ofPixel: pixels[row * width + column]),
-                            frameBuffer: &frameBuffer)
+                            content: .colorRectangle, frameBuffer: &frameBuffer)
                 }
             }
         }
+        let left = context.windowOriginX + words[5].integer, bottom = context.windowOriginY + words[2].integer
+        trackScreenBox(left: left, bottom: bottom, right: left + width * zoomX, top: bottom + height * zoomY)
         frameBuffer.noteChange()
         drawnPrimitiveCount += 1
     }

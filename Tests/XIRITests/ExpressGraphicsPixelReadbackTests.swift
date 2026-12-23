@@ -93,7 +93,7 @@ final class ExpressGraphicsPixelReadbackTests: XCTestCase {
 
     func testUnknownPackingIsRejectedWithoutFinishFlagThree() {
         let graphics = startedGraphics()
-        send(graphics, 0x0a7, [3])
+        send(graphics, 0x0a7, [4])
         for (index, word) in [UInt32(3), 4, 1, 1, 1, 0].enumerated() {
             write(graphics, 0x40000 + (index == 0 ? 0x0ad : 0x1df) * 4, word)
         }

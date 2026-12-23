@@ -313,7 +313,8 @@ struct ExpressGraphicsGeometryCommandInterpreter {
              0x041, 0x042, 0x044, 0x04b, 0x05b, 0x068, 0x082, 0x083, 0x09e, 0x09f, 0x0a3, 0x0a7, 0x0a8,
              0x00b, 0x00c, 0x01d, 0x02d, 0x043, 0x05c, 0x05e, 0x0b1, 0x0b3,
              0x087, 0x08d, 0x08f, 0x090, 0x094, 0x098, 0x099, 0x09a, 0x09c, 0x09d,
-             0x0bc, 0x0bd, 0x0cd, 0x0ce, 0x0cf, 0x0e9, 0x0ea, 0x107, 0x18f, 0x0e2, 0x0e3, 0x0e6, 0x0f6, 0x108, 0x1a4, 0x1e7:
+             0x0bc, 0x0bd, 0x0cd, 0x0ce, 0x0cf, 0x0e9, 0x0ea, 0x107, 0x18f, 0x0e2, 0x0e3, 0x0e6, 0x0f6, 0x108, 0x1a4, 0x1e7,
+             0x03e, 0x0a9, 0x0aa, 0x0ab, 0x0d1:
             return 1
         case 0x06f, 0x072: return 1
         case 0x070: return 3
@@ -324,7 +325,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
              0x168, 0x057, 0x05a, 0x0f1, 0x04a, 0x0f4, 0x051, 0x0fc, 0x0fd:
             return 1
         case 0x008, 0x016, 0x017, 0x02e, 0x0a1, 0x0d4, 0x0db, 0x0e4, 0x10a, 0x10b, 0x10e: return 2
-        case 0x025, 0x0bb, 0x0d0: return 3
+        case 0x025, 0x03d, 0x0bb, 0x0d0: return 3
         case 0x0a0: return modifiers == 0x6800 ? 3 : 6
         case 0x034, 0x03c, 0x052, 0x053, 0x104, 0x105, 0x0d7: return 4
         case 0x033: return 8
@@ -538,9 +539,9 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             } else {
                 color = SIMD4(words[0].number, words[1].number, words[2].number, words[3].number)
             }
-            drawPixel(x: context.windowOriginX + Self.pixel(context.spanX) - 6144,
-                      y: context.windowOriginY + Self.pixel(context.spanY) - 6144, color: color, depth: context.spanDepth,
-                      frameBuffer: &frameBuffer)
+            let x = context.windowOriginX + Self.pixel(context.spanX) - 6144, y = context.windowOriginY + Self.pixel(context.spanY) - 6144
+            trackScreenBox(left: x, bottom: y, right: x + 1, top: y + 1)
+            drawPixel(x: x, y: y, color: color, depth: context.spanDepth, frameBuffer: &frameBuffer)
             stepSpan()
             frameBuffer.noteChange()
         case 0x18c, 0x18d, 0x18e:
@@ -600,8 +601,9 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         switch entry {
         case 0x02b:
             // Captured IRIX 5.3 fragment: biased window coordinates, Z, then float RGBA.
-            drawPixel(x: context.windowOriginX + words[0].integer - 6144,
-                      y: context.windowOriginY + words[1].integer - 6144,
+            let x = context.windowOriginX + words[0].integer - 6144, y = context.windowOriginY + words[1].integer - 6144
+            trackScreenBox(left: x, bottom: y, right: x + 1, top: y + 1)
+            drawPixel(x: x, y: y,
                       color: SIMD4(words[3].number, words[4].number, words[5].number, words[6].number),
                       depth: ExpressGraphicsDepthPlane(depth: words[2].number), frameBuffer: &frameBuffer)
             frameBuffer.noteChange()
@@ -626,6 +628,11 @@ struct ExpressGraphicsGeometryCommandInterpreter {
                 // Outside a glyph these are the words of a pixel rectangle.
                 if stagedPixelWords.count < 4096 { stagedPixelWords += words.map { $0.value } }
                 return .accepted
+            }
+            if let position = context.characterPosition, context.characterRow < row.height {
+                let left = context.windowOriginX + position.x - row.originX
+                let y = context.windowOriginY + position.y - row.originY + context.characterRow
+                trackScreenBox(left: left, bottom: y, right: left + row.width, top: y + 1)
             }
             if let renderer = frameBuffer.renderer {
                 // The words that hold pixels, as one row of a bitmap.
@@ -675,6 +682,11 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             return drawStagedPixels(words: words, frameBuffer: &frameBuffer) ? .accepted : .rejected
         case 0x0ba:
             copyPixels(words: words, frameBuffer: &frameBuffer)
+        case 0x03d:
+            setScreenBox(words: words.map { $0.value })
+        case 0x03e:
+            return .completed(sharedMemoryWords: screenBox.enumerated().map { (mailbox + $0.offset, Self.word($0.element)) },
+                              raisesFinishFlagThree: false)
         case 0x02d:
             stepSpan()
         case 0x025:
@@ -881,6 +893,42 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         }
     }
 
+    // MARK: Screen box
+
+    /// IRIS GL's scrbox: 0x03d has 1 to follow what is drawn or 0 to stop,
+    /// then the limits to start from, right << 11 | left and top << 10 |
+    /// bottom. Kept among the state words as the first word and the left,
+    /// bottom, right and top pixel, window relative.
+    private mutating func setScreenBox(words: [UInt32]) {
+        context.keptStateWords[0x03d] = [words[0], words[1] & 0x7ff, words[2] & 0x3ff, (words[1] >> 11) & 0x7ff, (words[2] >> 10) & 0x3ff]
+    }
+
+    /// Left, bottom, right, top; the first beyond the third while nothing has been drawn.
+    private var screenBox: [Int] {
+        context.keptStateWords[0x03d]?.dropFirst().map { Int(Int32(bitPattern: $0)) }
+            ?? [ExpressGraphicsFrameBuffer.width - 1, ExpressGraphicsFrameBuffer.height - 1, 0, 0]
+    }
+
+    /// The pixels a shape can cover on the screen, right and top exclusive.
+    /// The window and the scissor cut them; other tests do not matter.
+    mutating func trackScreenBox(left: Int, bottom: Int, right: Int, top: Int) {
+        guard context.keptStateWords[0x03d]?.first == 1 else { return }
+        let box = drawableBox
+        let left = max(left, box.left), bottom = max(bottom, box.bottom), right = min(right, box.right), top = min(top, box.top)
+        guard left < right, bottom < top else { return }
+        let old = screenBox, x = context.windowOriginX, y = context.windowOriginY
+        context.keptStateWords[0x03d] = [1, Self.word(min(old[0], left - x)), Self.word(min(old[1], bottom - y)),
+                                         Self.word(max(old[2], right - 1 - x)), Self.word(max(old[3], top - 1 - y))]
+    }
+
+    /// The pixels whose centres can lie in a polygon.
+    private mutating func trackScreenBox(of vertices: [WindowVertex]) {
+        guard context.keptStateWords[0x03d]?.first == 1 else { return }
+        let x = vertices.map { $0.x }, y = vertices.map { $0.y }
+        func edge(_ value: Float) -> Int { Int(max(-16384, min(16384, (value - 0.5).rounded(.up)))) }
+        trackScreenBox(left: edge(x.min()!), bottom: edge(y.min()!), right: edge(x.max()!), top: edge(y.max()!))
+    }
+
     // MARK: Visibility
 
     /// Too many visible pieces for a list: the clipping-ID planes the X
@@ -981,17 +1029,18 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     /// their own colours pass none and always go through the fragment style.
     func record(_ kind: ExpressGraphicsMetalRenderer.Kind, left: Int, bottom: Int, right: Int, top: Int,
                 color: SIMD4<Float>?, stippled: Bool = false, clears: Bool = false, data: [UInt32] = [],
-                parameters: [UInt32] = [], depth: ExpressGraphicsDepthPlane? = nil, renderer: ExpressGraphicsMetalRenderer) {
+                parameters: [UInt32] = [], depth: ExpressGraphicsDepthPlane? = nil, content: Content = .primitive,
+                renderer: ExpressGraphicsMetalRenderer) {
         let box = drawableBox
         var style = fragmentStyle
         if clears { style.blends = false }
-        let depthStyle = depthStyle(for: depth)
+        let depthStyle = depthStyle(for: depth, content: content), writeMask = content == .depthRectangle ? 0 : style.writeMask
         let usesStyle = color == nil || style.dependsOnPixel
         let packed = color.map { style.packed($0) } ?? 0
         let stipple = stippled && context.polygonStippleEnabled
             ? [Self.word(context.windowOriginX), Self.word(context.windowOriginY)] + context.polygonStippleRows : []
         renderer.draw(kind, left: max(left, box.left), bottom: max(bottom, box.bottom), right: min(right, box.right),
-                      top: min(top, box.top), source: usesStyle ? packed : style.planes(packed), writeMask: style.writeMask,
+                      top: min(top, box.top), source: usesStyle ? packed : style.planes(packed), writeMask: writeMask,
                       rasterOperation: context.logicOperation, clip: visibilityWords, stipple: stipple, data: data,
                       parameters: parameters, style: usesStyle ? style.shaderWord : 0,
                       depthStyle: depthStyle?.shaderWords ?? [], depthPlane: depthStyle == nil ? [] : (depth ?? .init(depth: 0)).shaderWords)
@@ -1003,18 +1052,38 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         return (Int(x.min()!.rounded(.down)), Int(y.min()!.rounded(.down)), Int(x.max()!.rounded(.up)), Int(y.max()!.rounded(.up)))
     }
 
-    /// What the Z option does to a primitive; nil when nothing. Pixel
-    /// rectangles and clears have no depth and are not tested.
-    private func depthStyle(for depth: ExpressGraphicsDepthPlane?) -> ExpressGraphicsDepthStyle? {
+    /// What a drawn run is made of. IRIS GL's pixmode(3G): the colours of a
+    /// pixel rectangle have no depth, but the stencil can hold them back;
+    /// one of depths leaves the picture alone.
+    enum Content { case primitive, colorRectangle, depthRectangle }
+
+    /// What the Z option does to a primitive; nil when nothing. Clears are
+    /// not tested.
+    private func depthStyle(for depth: ExpressGraphicsDepthPlane?, content: Content = .primitive) -> ExpressGraphicsDepthStyle? {
         guard hasDepthPlanes else { return nil }
         var style = context.depthStyle
-        if depth == nil || style.drawsIntoDepthPlanes { style.testsDepth = false; style.testsStencil = false }
+        switch content {
+        case .depthRectangle:
+            style.drawsIntoDepthPlanes = false
+            // Without the test every depth is stored. zbuffer(FALSE) also
+            // sends a write mask of 0, which must not stop them.
+            if !style.testsDepth {
+                style.testsDepth = true
+                style.depthFunction = 7
+                if style.depthWriteMask == 0 { style.depthWriteMask = 0xff_ffff }
+            }
+        case .colorRectangle:
+            style.testsDepth = false
+            if style.drawsIntoDepthPlanes { style.testsStencil = false }
+        case .primitive:
+            if depth == nil || style.drawsIntoDepthPlanes { style.testsDepth = false; style.testsStencil = false }
+        }
         style.testsStencil = style.testsStencil && style.hasStencilPlanes
         return style.isActive ? style : nil
     }
 
     func drawRun(y: Int, fromX: Int, toX: Int, color: SIMD4<Float>, stippled: Bool = false, clears: Bool = false,
-                 depth: ExpressGraphicsDepthPlane? = nil, frameBuffer: inout ExpressGraphicsFrameBuffer) {
+                 depth: ExpressGraphicsDepthPlane? = nil, content: Content = .primitive, frameBuffer: inout ExpressGraphicsFrameBuffer) {
         let box = drawableBox
         guard y >= box.bottom, y < box.top else { return }
         let firstX = max(fromX, box.left), endX = min(toX, box.right)
@@ -1022,16 +1091,16 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         var style = fragmentStyle
         if clears { style.blends = false }
         let packed = style.packed(color), dependsOnPixel = style.dependsOnPixel
-        let depthStyle = depthStyle(for: depth)
+        let depthStyle = depthStyle(for: depth, content: content), writeMask = content == .depthRectangle ? 0 : style.writeMask
         if let renderer = frameBuffer.renderer {
             if endX == firstX + 1, !stippled {
-                renderer.drawPixel(x: firstX, y: y, source: dependsOnPixel ? packed : style.planes(packed), writeMask: style.writeMask,
+                renderer.drawPixel(x: firstX, y: y, source: dependsOnPixel ? packed : style.planes(packed), writeMask: writeMask,
                                    rasterOperation: context.logicOperation, clip: visibilityWords,
                                    style: dependsOnPixel ? style.shaderWord : 0, depthStyle: depthStyle?.shaderWords ?? [],
                                    depthPlane: depthStyle == nil ? [] : (depth ?? .init(depth: 0)).shaderWords)
             } else {
                 record(.box, left: firstX, bottom: y, right: endX, top: y + 1, color: color, stippled: stippled, clears: clears,
-                       depth: depth, renderer: renderer)
+                       depth: depth, content: content, renderer: renderer)
             }
             return
         }
@@ -1048,10 +1117,10 @@ struct ExpressGraphicsGeometryCommandInterpreter {
                     word = word & ~mask | result & mask
                 }
                 frameBuffer.storeDepthWord(word, x: x, bottomUpY: y)
-                guard isDrawn else { continue }
+                guard isDrawn, writeMask != 0 else { continue }
             }
             let source = dependsOnPixel ? style.finished(packed, over: frameBuffer.pixelWord(x: x, y: y), x: x, y: y) : planes
-            frameBuffer.combinePixel(x: x, bottomUpY: y, source: source, writeMask: style.writeMask,
+            frameBuffer.combinePixel(x: x, bottomUpY: y, source: source, writeMask: writeMask,
                                      rasterOperation: context.logicOperation)
         }
     }
@@ -1319,16 +1388,19 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     }
 
     /// A square of whole pixels, or a disc whose edge fades through alpha.
-    private func drawDot(_ point: WindowVertex, frameBuffer: inout ExpressGraphicsFrameBuffer) {
+    private mutating func drawDot(_ point: WindowVertex, frameBuffer: inout ExpressGraphicsFrameBuffer) {
         let size = context.pointSize, depth = ExpressGraphicsDepthPlane(depth: point.z)
         guard context.pointsAreSmooth, smoothingShows else {
             let left = Int((point.x - Float(size - 1) / 2).rounded(.down)), bottom = Int((point.y - Float(size - 1) / 2).rounded(.down))
+            trackScreenBox(left: left, bottom: bottom, right: left + size, top: bottom + size)
             for y in bottom..<(bottom + size) {
                 drawRun(y: y, fromX: left, toX: left + size, color: point.color, depth: depth, frameBuffer: &frameBuffer)
             }
             return
         }
         let radius = Float(size) / 2
+        trackScreenBox(left: Int((point.x - radius - 0.5).rounded(.down)), bottom: Int((point.y - radius - 0.5).rounded(.down)),
+                       right: Int((point.x + radius + 0.5).rounded(.down)) + 1, top: Int((point.y + radius + 0.5).rounded(.down)) + 1)
         for y in Int((point.y - radius - 0.5).rounded(.down))...Int((point.y + radius + 0.5).rounded(.down)) {
             for x in Int((point.x - radius - 0.5).rounded(.down))...Int((point.x + radius + 0.5).rounded(.down)) {
                 let dx = Float(x) + 0.5 - point.x, dy = Float(y) + 0.5 - point.y
@@ -1376,6 +1448,9 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         func isDrawn(_ step: Int) -> Bool { !isStippled || pattern >> UInt32(((phase + step) / repeatCount) & 15) & 1 != 0 }
         let below = (width - 1) / 2, above = width / 2
         let depth = Self.depthPlane(from: start, to: end)
+        let reach = context.linesAreSmooth && smoothingShows ? 1 : 0
+        trackScreenBox(left: min(startX, endX) - below - reach, bottom: min(startY, endY) - below - reach,
+                       right: max(startX, endX) + above + 1 + reach, top: max(startY, endY) + above + 1 + reach)
         if context.linesAreSmooth, smoothingShows {
             drawSmoothSegment(start, end, stipple: stipple, depth: depth, isDrawn: isDrawn, frameBuffer: &frameBuffer)
             return
@@ -1456,6 +1531,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         }
         let isFrontFace = (doubledArea > 0) == context.frontFacesAreCounterClockwise
         if doubledArea == 0 || (isFrontFace ? context.cullsFrontFaces : context.cullsBackFaces) { return }
+        if context.polygonMode == 1 { trackScreenBox(of: vertices) }
         // The back material shows when the back face does. Colours differ
         // between the faces only with two-sided lighting.
         let showsBackColor = !isFrontFace && zip(clipped, vertices).contains { $0.0.backColor != $0.0.color }
@@ -1676,12 +1752,14 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             let left = min(first.x, second.x), right = max(first.x, second.x)
             let bottom = min(first.y, second.y), top = max(first.y, second.y)
             let corners = [(left, bottom), (right, bottom), (right, top), (left, top)]
+            trackScreenBox(of: corners.map { WindowVertex(x: $0.0, y: $0.1, color: color) })
             fillFlat(corners.map { WindowVertex(x: $0.0, y: $0.1, color: color) }, color: color, depth: depth, frameBuffer: &frameBuffer)
             return
         }
         let left = Int(min(first.x, second.x).rounded(.down)), right = Int(max(first.x, second.x).rounded(.down))
         let bottom = Int(min(first.y, second.y).rounded(.down)), top = Int(max(first.y, second.y).rounded(.down))
         guard right - left <= 4 * ExpressGraphicsFrameBuffer.width, top - bottom <= 4 * ExpressGraphicsFrameBuffer.height else { return }
+        trackScreenBox(left: left, bottom: bottom, right: right + 1, top: top + 1)
         drawRun(y: bottom, fromX: left, toX: right + 1, color: color, depth: depth, frameBuffer: &frameBuffer)
         if top > bottom { drawRun(y: top, fromX: left, toX: right + 1, color: color, depth: depth, frameBuffer: &frameBuffer) }
         guard top - bottom >= 2 else { return }
@@ -1740,6 +1818,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
     /// Rows from the top one down, the most significant bit leftmost.
     private mutating func drawBitmap(rows: [UInt32], width: Int, left: Int, top: Int, color: SIMD4<Float>,
                                      frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        trackScreenBox(left: left, bottom: top + 1 - rows.count, right: left + width, top: top + 1)
         if let renderer = frameBuffer.renderer {
             record(.bitmap, left: left, bottom: top + 1 - rows.count, right: left + width, top: top + 1, color: color, data: rows,
                    parameters: [Self.word(left), Self.word(top), 1, Self.word(-1)], depth: characterDepth, renderer: renderer)
