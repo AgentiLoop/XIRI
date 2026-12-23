@@ -158,6 +158,23 @@ Connections *to* the guest need a forwarded port. `--forward 2323:23` lets `teln
 
 Everything is read-only. No program of the Mac runs for the guest: the remote shell knows `ls`, `dd`, `cat` and `echo`, carries them out itself, and follows links only inside the folder.
 
+### Sharing a folder of the Mac
+
+`--share ~/Indigo` lets IRIX read and write a folder of the Mac; `--share ~/Indigo:ro` only read. In IRIX, as root, with the network set up as above:
+
+```sh
+mkdir /mac
+mount -o private,actimeo=1 10.0.2.2:/mac /mac
+```
+
+To have it at every start, put the `mount` line into a file `/etc/rc2.d/S99mac`. A machine started with `--diskless` mounts it by itself.
+
+- Every user of the guest has your rights in the folder, whatever `ls -l` says of owners. Files the guest makes are yours, and other users of the Mac cannot write them.
+- Nothing outside the folder can be reached. Links are shown as links; one that leads out of the folder leads nowhere, or to IRIX's own files.
+- What the Mac changes shows in IRIX after about a second (`actimeo=1`).
+- Where the Mac's volume does not tell `Makefile` from `makefile`, making the second fails with "File exists" rather than overwriting the first.
+- Accented names appear in IRIX's ISO 8859-1; names that do not fit it stay in UTF-8. No device files or pipes; files up to 2 GB; `private` keeps file locks inside the guest.
+
 ### Without a disk
 
 `--diskless` runs an Indigo that has no disk at all. IRIX starts over the network from an installed disk image, as SGI's diskless workstations did from a server:
@@ -190,6 +207,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--control /path/to/control.txt` | Consume appended control commands |
 | `--forward 2323:23` | Lead a TCP port of this Mac to the guest |
 | `--netboot /path/to/folder-or-image` | Boot or install the guest over the network |
+| `--share /path/to/folder` | Share a folder of the Mac with the guest, as `/mac` |
 | `--diskless /path/to/irix.img` | Run without a disk, from an image that is only read |
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |

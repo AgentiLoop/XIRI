@@ -56,6 +56,8 @@ usage: xiri [options]
   --diskless <image>     run without a disk: IRIX starts over the network from this installed disk image,
                          which is only read. What the machine changes goes to a folder beside it
   --diskless-changes <folder>  another folder for that; machines that share an image need one each
+  --share <folder>[:ro]  share a folder of this Mac with the guest, :ro to read only. In IRIX, as root:
+                         mkdir /mac; mount -o private,actimeo=1 10.0.2.2:/mac /mac
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
   --no-graphics          remove the Entry graphics board, as in SGI's Indigo server; the console is then on
                          serial port 1, this terminal
@@ -95,6 +97,7 @@ var soundInputName: String?
 var hasNetwork = true
 var networkBootPath: String?
 var disklessImagePath: String?, disklessChangesPath: String?
+var sharedFolder: String?, sharesReadOnly = false
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
@@ -182,6 +185,10 @@ while !commandLineArguments.isEmpty {
     case "--window": showsWindow = true
     case "--no-network": hasNetwork = false
     case "--netboot": networkBootPath = nextValue()
+    case "--share":
+        let value = nextValue()
+        sharesReadOnly = value.hasSuffix(":ro")
+        sharedFolder = sharesReadOnly ? String(value.dropLast(3)) : value
     case "--diskless": disklessImagePath = nextValue()
     case "--diskless-changes": disklessChangesPath = nextValue()
     case "--forward":
@@ -242,6 +249,7 @@ if let disklessImagePath {
         if tree.isNew, tree.imageWasNotUnmounted {
             FileHandle.standardError.write("xiri: \(disklessImagePath) was not shut down properly; its newest files may be damaged\n".data(using: .utf8)!)
         }
+        if sharedFolder != nil { try tree.mountSharedFolder() }
         disklessTree = tree
     } catch {
         FileHandle.standardError.write("xiri: --diskless: \(error)\n".data(using: .utf8)!)
@@ -270,6 +278,10 @@ if let disklessImagePath {
     exit(2)
 }
 
+if sharedFolder != nil, !hasNetwork {
+    FileHandle.standardError.write("xiri: --share needs the network\n".data(using: .utf8)!)
+    exit(2)
+}
 let machine: IndigoMachine
 do {
     machine = try IndigoMachine(configuration: configuration)
@@ -287,9 +299,15 @@ if hasNetwork {
         }
     }
     var fileServer: NetworkFileServer?
-    if let disklessTree {
-        bootSource = bootSource ?? disklessTree
-        fileServer = NetworkFileServer(tree: disklessTree) { FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!) }
+    if let disklessTree { bootSource = bootSource ?? disklessTree }
+    if disklessTree != nil || sharedFolder != nil {
+        fileServer = NetworkFileServer(tree: disklessTree, sharedFolder: sharedFolder, sharesReadOnly: sharesReadOnly) {
+            FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!)
+        }
+        guard fileServer != nil else {
+            FileHandle.standardError.write("xiri: --share: could not open the folder \(sharedFolder!)\n".data(using: .utf8)!)
+            exit(1)
+        }
     }
     let network = UserModeNetwork(forwards: networkForwards, bootSource: bootSource, fileServer: fileServer) { text in
         FileHandle.standardError.write("xiri: network boot: \(text)\n".data(using: .utf8)!)

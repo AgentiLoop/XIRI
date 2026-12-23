@@ -9,15 +9,6 @@
 
 import Foundation
 
-struct NetworkFileError: Error, Equatable {
-    /// The status NFS version 2 (RFC 1094) has for it.
-    let status: UInt32
-    static let notPermitted = NetworkFileError(status: 1), notFound = NetworkFileError(status: 2), failed = NetworkFileError(status: 5)
-    static let accessDenied = NetworkFileError(status: 13), exists = NetworkFileError(status: 17), notADirectory = NetworkFileError(status: 20)
-    static let isADirectory = NetworkFileError(status: 21), tooLarge = NetworkFileError(status: 27), noSpace = NetworkFileError(status: 28)
-    static let nameTooLong = NetworkFileError(status: 63), notEmpty = NetworkFileError(status: 66), stale = NetworkFileError(status: 70)
-}
-
 /// Whom a request is from.
 struct NetworkFileUser {
     var user: UInt32 = 0, group: UInt32 = 0, groups = [UInt32]()
@@ -39,12 +30,14 @@ struct NetworkFileChanges {
     var accessTime: NetworkFileTime?, modificationTime: NetworkFileTime?
 }
 
-public final class DisklessFileTree: NetworkBootSource {
+public final class DisklessFileTree: NetworkBootSource, NetworkFileTree {
+    static let handleMark: [UInt8] = Array("XIRI diskless 1".utf8) + [0]
+
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
     }
 
-    final class Node {
+    final class Node: NetworkFileNode {
         let number: Int
         /// With the kind of file in the top four bits, as IRIX has it.
         var mode: UInt16
@@ -60,8 +53,9 @@ public final class DisklessFileTree: NetworkBootSource {
         fileprivate var listing = [(cookie: Int, name: String)]()
         fileprivate var parent = 0
 
-        var kind: UInt16 { mode >> 12 }
-        var isDirectory: Bool { kind == 4 }
+        var fileNumber: UInt32 { UInt32(number) }
+        /// The paging space is one of its own.
+        var fileSystem: UInt32 { number == DisklessFileTree.swapDirectory || number == DisklessFileTree.swapFile ? 2 : 1 }
 
         fileprivate init(number: Int, mode: UInt16, user: UInt32, group: UInt32, time: NetworkFileTime) {
             (self.number, self.mode, self.user, self.group) = (number, mode, user, group)
@@ -148,6 +142,25 @@ public final class DisklessFileTree: NetworkBootSource {
             try replace("/etc/hosts", with: text.replacingOccurrences(of: "192.0.2.1\t", with: guestAddress + "\t")
                 .replacingOccurrences(of: "192.0.2.1 ", with: guestAddress + " "))
         }
+    }
+
+    /// Mounts the folder shared with --share at every start, where it is
+    /// there. The script and the directory are made once.
+    public func mountSharedFolder(serverAddress: String = "10.0.2.2") throws {
+        let root = NetworkFileUser()
+        guard let scripts = find("/etc/rc2.d"), scripts.isDirectory else { return }
+        if (try? lookup("mac", in: Self.root, for: root)) == nil {
+            _ = try makeDirectory("mac", in: Self.root, NetworkFileChanges(mode: 0o755), for: root)
+        }
+        guard (try? lookup("S99mac", in: scripts.number, for: root)) == nil else { return }
+        try replace("/etc/rc2.d/S99mac", with: """
+            #! /sbin/sh
+            # Made by XIRI: mounts the folder of the Mac that --share names.
+            if [ "$1" = start ]; then
+                /sbin/mount -o private,actimeo=1 \(serverAddress):/mac /mac > /dev/null 2>&1
+            fi
+
+            """)
     }
 
     private func replace(_ path: String, with text: String) throws {

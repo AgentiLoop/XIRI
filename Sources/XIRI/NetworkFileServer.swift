@@ -1,8 +1,9 @@
 // NetworkFileServer.swift
-// What a diskless Indigo asks its server for, as Sun remote procedure calls
-// over UDP: the port mapper, bootparams (its name, and where its root, /sbin
-// and paging space are), mount, and the network file system, version 2. Files
-// come from a DisklessFileTree.
+// Sun remote procedure calls over UDP: the port mapper, mount, and the network
+// file system, version 2; and for an Indigo without a disk bootparams, its
+// name and where its root, /sbin and paging space are. The files are those of
+// such a machine (DisklessFileTree), a folder of the Mac (SharedFolderTree),
+// which the guest mounts as /mac, or both.
 // Written from RFC 1057 and 1094 and from what IRIX 5.3's kernel (nfs_rmount)
 // and mount(1M) send. Every answer is one datagram.
 
@@ -36,7 +37,8 @@ struct ExternalDataWriter {
 }
 
 public final class NetworkFileServer {
-    private let tree: DisklessFileTree
+    private let tree: DisklessFileTree?
+    private let share: SharedFolderTree?
     private let address: IPv4Address
     private let report: (String) -> Void
 
@@ -48,8 +50,17 @@ public final class NetworkFileServer {
     static let largestTransfer = 8192
 
     /// `report` tells of mounts, for the person at the Mac.
-    public init(tree: DisklessFileTree, address: IPv4Address = UserModeNetwork.gateway, report: @escaping (String) -> Void = { _ in }) {
+    /// Nil when the shared folder cannot be opened.
+    public init?(tree: DisklessFileTree? = nil, sharedFolder: String? = nil, sharesReadOnly: Bool = false,
+                 address: IPv4Address = UserModeNetwork.gateway, report: @escaping (String) -> Void = { _ in }) {
+        share = sharedFolder.flatMap { SharedFolderTree(path: $0, isReadOnly: sharesReadOnly) }
         (self.tree, self.address, self.report) = (tree, address, report)
+        guard sharedFolder == nil || share != nil else { return nil }
+    }
+
+    /// Without a machine to start nobody asks for its parameters.
+    private func port(of program: UInt32) -> (port: UInt16, version: UInt32)? {
+        program == Program.bootParameters && tree == nil ? nil : Self.ports[program]
     }
 
     func serves(port: UInt16) -> Bool { Self.ports.values.contains { $0.port == port } }
@@ -76,7 +87,7 @@ public final class NetworkFileServer {
             return reply.bytes
         }
         for value: UInt32 in [0, 0, 0] { reply.word(value) }
-        guard let known = Self.ports[program], known.port == port else { reply.word(UInt32(1)); return reply.bytes }
+        guard let known = self.port(of: program), known.port == port else { reply.word(UInt32(1)); return reply.bytes }
         guard known.version == programVersion else {
             for value in [2, known.version, known.version] { reply.word(value) }
             return reply.bytes
@@ -120,9 +131,9 @@ public final class NetworkFileServer {
         case 1, 2: result.word(UInt32(0)) // Nobody else registers here.
         case 3:
             let program = try call.word(), _ = try call.word(), transport = try call.word()
-            result.word(transport == 17 ? UInt32(Self.ports[program]?.port ?? 0) : 0)
+            result.word(transport == 17 ? UInt32(port(of: program)?.port ?? 0) : 0)
         case 4:
-            for (program, known) in Self.ports.sorted(by: { $0.key < $1.key }) {
+            for (program, known) in Self.ports.sorted(by: { $0.key < $1.key }) where port(of: program) != nil {
                 for value in [1, program, known.version, 17, UInt32(known.port)] { result.word(value) }
             }
             result.word(UInt32(0))
@@ -133,7 +144,7 @@ public final class NetworkFileServer {
     // MARK: Boot parameters
 
     private var guestName: String {
-        let name = tree.open("/etc/sys_id").map { String(decoding: $0.read(at: 0, count: 64), as: UTF8.self) } ?? ""
+        let name = tree?.open("/etc/sys_id").map { String(decoding: $0.read(at: 0, count: 64), as: UTF8.self) } ?? ""
         return name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "IRIS"
     }
 
@@ -167,22 +178,33 @@ public final class NetworkFileServer {
     /// Shadows the empty directory the guest mounts it on.
     private static let swapPath = "/swap"
 
+    private static let sharePath = "/mac"
+
+    private func directoryHandle(_ path: String) -> [UInt8]? {
+        if let share, path == Self.sharePath || path.hasPrefix(Self.sharePath + "/") {
+            guard let node = share.find(String(path.dropFirst(Self.sharePath.count))), node.isDirectory else { return nil }
+            return Self.handle(node.number, of: SharedFolderTree.self)
+        }
+        guard let node = path == Self.swapPath ? tree?.node(DisklessFileTree.swapDirectory) : tree?.find(path), node.isDirectory else { return nil }
+        return Self.handle(node.number, of: DisklessFileTree.self)
+    }
+
     private func mount(_ procedure: UInt32, _ call: inout ExternalDataReader, _ result: inout ExternalDataWriter) throws {
         switch procedure {
         case 0, 3, 4: break
         case 1:
             let path = try call.string()
-            guard let node = path == Self.swapPath ? tree.node(DisklessFileTree.swapDirectory) : tree.find(path), node.isDirectory else {
+            guard let handle = directoryHandle(path) else {
                 report("the guest asked to mount \(path), which is not there")
                 result.word(UInt32(2))
                 return
             }
             report("the guest mounts \(path)")
             result.word(UInt32(0))
-            result.fixed(Self.handle(node.number))
+            result.fixed(handle)
         case 2: result.word(UInt32(0)) // Nobody is remembered.
         case 5:
-            for path in ["/", Self.swapPath] {
+            for path in (tree == nil ? [] : ["/", Self.swapPath]) + (share == nil ? [] : [Self.sharePath]) {
                 result.word(UInt32(1))
                 result.opaque(Array(path.utf8))
                 result.word(UInt32(0))
@@ -194,19 +216,16 @@ public final class NetworkFileServer {
 
     // MARK: Files
 
-    private static let handleMark: [UInt8] = Array("XIRI diskless 1".utf8) + [0]
-
-    static func handle(_ number: Int) -> [UInt8] {
+    static func handle<Tree: NetworkFileTree>(_ number: Int, of tree: Tree.Type) -> [UInt8] {
         var writer = ExternalDataWriter()
-        writer.fixed(handleMark)
+        writer.fixed(Tree.handleMark)
         writer.word(number)
         return writer.bytes + [UInt8](repeating: 0, count: 32 - writer.bytes.count)
     }
 
-    private static func number(_ call: inout ExternalDataReader) throws -> Int {
-        let handle = try call.fixed(32)
-        // Zero is no file's number.
-        return handle.starts(with: handleMark) ? handle[16..<20].reduce(0) { $0 << 8 | Int($1) } : 0
+    /// Zero, no file's number, for a handle that is not this tree's.
+    private static func number<Tree: NetworkFileTree>(_ handle: [UInt8], of tree: Tree.Type) -> Int {
+        handle.starts(with: Tree.handleMark) ? handle[16..<20].reduce(0) { $0 << 8 | Int($1) } : 0
     }
 
     private static func time(_ call: inout ExternalDataReader) throws -> NetworkFileTime? {
@@ -228,7 +247,7 @@ public final class NetworkFileServer {
         return changes
     }
 
-    private func writeAttributes(_ node: DisklessFileTree.Node, _ result: inout ExternalDataWriter) {
+    private func writeAttributes(_ node: some NetworkFileNode, _ result: inout ExternalDataWriter) {
         // A pipe is a character device without a number.
         let isPipe = node.kind == 1
         let type: UInt32 = [1: 4, 2: 4, 4: 2, 6: 3, 8: 1, 10: 5, 12: 6][node.kind] ?? 0
@@ -241,9 +260,8 @@ public final class NetworkFileServer {
         result.word(Self.largestTransfer)
         result.word(isPipe ? .max : node.device)
         result.word((node.size + 511) / 512)
-        // The file system; the paging space is one of its own.
-        result.word(UInt32([DisklessFileTree.swapDirectory, DisklessFileTree.swapFile].contains(node.number) ? 2 : 1))
-        result.word(node.number)
+        result.word(node.fileSystem)
+        result.word(node.fileNumber)
         for time in [node.accessTime, node.modificationTime, node.changeTime] {
             result.word(time.seconds)
             result.word(time.microseconds)
@@ -255,26 +273,33 @@ public final class NetworkFileServer {
         guard procedure != 0, procedure != 7 else { return }
         var answer = ExternalDataWriter()
         do {
-            try carryOut(procedure, &call, &answer, for: user)
+            guard (1...17).contains(procedure), procedure != 3 else { throw Refusal.unknownProcedure }
+            let handle = try call.fixed(32)
+            if let share, handle.starts(with: SharedFolderTree.handleMark) {
+                try carryOut(procedure, on: handle, in: share, &call, &answer, for: user)
+            } else if let tree {
+                try carryOut(procedure, on: handle, in: tree, &call, &answer, for: user)
+            } else { throw NetworkFileError.stale }
             result.word(UInt32(0))
             result.append(answer)
         } catch let error as NetworkFileError { result.word(error.status) }
     }
 
-    private func carryOut(_ procedure: UInt32, _ call: inout ExternalDataReader, _ answer: inout ExternalDataWriter,
-                          for user: NetworkFileUser) throws {
-        guard (1...17).contains(procedure), procedure != 3 else { throw Refusal.unknownProcedure }
-        let number = try Self.number(&call)
-        func writeFile(_ node: DisklessFileTree.Node) {
-            answer.fixed(Self.handle(node.number))
+    private func carryOut<Tree: NetworkFileTree>(_ procedure: UInt32, on handle: [UInt8], in tree: Tree, _ call: inout ExternalDataReader,
+                                                 _ answer: inout ExternalDataWriter, for user: NetworkFileUser) throws {
+        let number = Self.number(handle, of: Tree.self)
+        func writeFile(_ node: Tree.Node) {
+            answer.fixed(Self.handle(node.number, of: Tree.self))
             writeAttributes(node, &answer)
         }
+        func readName() throws -> String { Tree.name(ofBytes: try call.opaque()) }
+        func readNumber() throws -> Int { Self.number(try call.fixed(32), of: Tree.self) }
         switch procedure {
         case 1:
             guard let node = tree.node(number) else { throw NetworkFileError.stale }
             writeAttributes(node, &answer)
         case 2: writeAttributes(try tree.change(number, try Self.changes(&call), for: user), &answer)
-        case 4: writeFile(try tree.lookup(try call.string(), in: number, for: user))
+        case 4: writeFile(try tree.lookup(try readName(), in: number, for: user))
         case 5:
             guard let node = tree.node(number) else { throw NetworkFileError.stale }
             guard node.kind == 10 else { throw NetworkFileError.failed }
@@ -282,7 +307,8 @@ public final class NetworkFileServer {
         case 6:
             let offset = Int(try call.word()), count = Int(try call.word())
             let bytes = try tree.read(number, at: offset, count: min(count, Self.largestTransfer), for: user)
-            writeAttributes(tree.node(number)!, &answer)
+            guard let node = tree.node(number) else { throw NetworkFileError.stale }
+            writeAttributes(node, &answer)
             answer.opaque(bytes)
         case 8:
             _ = try call.word()
@@ -290,7 +316,7 @@ public final class NetworkFileServer {
             _ = try call.word()
             writeAttributes(try tree.write(try call.opaque(), to: number, at: offset, for: user), &answer)
         case 9:
-            let name = try call.string()
+            let name = try readName()
             var changes = try Self.changes(&call), device: UInt32 = 0
             // Devices came later: their number arrives as the size.
             if let kind = changes.mode.map({ $0 >> 12 }), kind == 2 || kind == 6 {
@@ -299,26 +325,26 @@ public final class NetworkFileServer {
                 changes.size = nil
             }
             writeFile(try tree.create(name, in: number, changes, device: device, for: user))
-        case 10: try tree.remove(try call.string(), from: number, for: user)
+        case 10: try tree.remove(try readName(), from: number, for: user)
         case 11:
-            let name = try call.string(), other = try Self.number(&call)
-            try tree.rename(name, in: number, to: try call.string(), in: other, for: user)
+            let name = try readName(), other = try readNumber()
+            try tree.rename(name, in: number, to: try readName(), in: other, for: user)
         case 12:
-            let directory = try Self.number(&call)
-            try tree.addName(try call.string(), in: directory, to: number, for: user)
+            let directory = try readNumber()
+            try tree.addName(try readName(), in: directory, to: number, for: user)
         case 13:
-            let name = try call.string()
+            let name = try readName()
             _ = try tree.makeLink(name, in: number, to: try call.opaque(), for: user)
         case 14:
-            let name = try call.string()
+            let name = try readName()
             writeFile(try tree.makeDirectory(name, in: number, try Self.changes(&call), for: user))
-        case 15: try tree.removeDirectory(try call.string(), from: number, for: user)
+        case 15: try tree.removeDirectory(try readName(), from: number, for: user)
         case 16:
             let cookie = Int(try call.word()), limit = min(Int(try call.word()), Self.largestTransfer)
             let entries = try tree.list(number, after: cookie, for: user)
             var isWhole = entries.count < 1024
             for entry in entries {
-                let name = Array(entry.name.utf8)
+                let name = Tree.bytes(ofName: entry.name)
                 // With the status and the two words at the end.
                 guard answer.bytes.count + 16 + (name.count + 3) & ~3 + 12 <= limit else { isWhole = false; break }
                 answer.word(UInt32(1))

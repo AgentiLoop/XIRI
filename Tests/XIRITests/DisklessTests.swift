@@ -201,7 +201,7 @@ final class DisklessTests: XCTestCase {
 
     /// The calls of nfs_rmount in IRIX 5.3's kernel, in their order.
     func testTheKernelFindsItsRootAndPagingSpace() throws {
-        let tree = try open(), server = NetworkFileServer(tree: tree)
+        let tree = try open(), server = NetworkFileServer(tree: tree)!
         func port(_ program: UInt32, _ transport: UInt32 = 17) throws -> UInt32 {
             var reply = try call(server, 100000, 2, 3, port: 111) { for value in [program, 1, transport, 0] { $0.word(value) } }
             return try reply.word()
@@ -236,7 +236,7 @@ final class DisklessTests: XCTestCase {
     }
 
     func testDevicesArriveAsTheSizeAndListingsInSteps() throws {
-        let tree = try open(), server = NetworkFileServer(tree: tree), top = NetworkFileServer.handle(2)
+        let tree = try open(), server = NetworkFileServer(tree: tree)!, top = NetworkFileServer.handle(2, of: DisklessFileTree.self)
         func create(_ name: String, _ mode: UInt32, _ size: UInt32) throws -> [UInt32] {
             var reply = try call(server, 100003, 2, 9, port: 2049) {
                 $0.fixed(top); $0.opaque(Array(name.utf8))
@@ -254,7 +254,7 @@ final class DisklessTests: XCTestCase {
         for index in 0..<300 { _ = try tree.create("file\(index)", in: tree.find("/tmp")!.number, NetworkFileChanges(), for: root) }
         var names = [String](), cookie: UInt32 = 0, isWhole = false, steps = 0
         while !isWhole {
-            var reply = try call(server, 100003, 2, 16, port: 2049) { $0.fixed(NetworkFileServer.handle(7)); $0.word(cookie); $0.word(UInt32(1024)) }
+            var reply = try call(server, 100003, 2, 16, port: 2049) { $0.fixed(NetworkFileServer.handle(7, of: DisklessFileTree.self)); $0.word(cookie); $0.word(UInt32(1024)) }
             XCTAssertEqual(try reply.word(), 0)
             while try reply.word() == 1 {
                 _ = try reply.word()
@@ -271,13 +271,13 @@ final class DisklessTests: XCTestCase {
     }
 
     func testARepeatedCallIsNotCarriedOutTwice() throws {
-        let tree = try open(), server = NetworkFileServer(tree: tree)
+        let tree = try open(), server = NetworkFileServer(tree: tree)!
         _ = try tree.create("x", in: 2, NetworkFileChanges(), for: root)
         for _ in 0..<2 {
-            var reply = try call(server, 100003, 2, 10, port: 2049, transaction: 7) { $0.fixed(NetworkFileServer.handle(2)); $0.opaque([120]) }
+            var reply = try call(server, 100003, 2, 10, port: 2049, transaction: 7) { $0.fixed(NetworkFileServer.handle(2, of: DisklessFileTree.self)); $0.opaque([120]) }
             XCTAssertEqual(try reply.word(), 0)
         }
-        var reply = try call(server, 100003, 2, 10, port: 2049) { $0.fixed(NetworkFileServer.handle(2)); $0.opaque([120]) }
+        var reply = try call(server, 100003, 2, 10, port: 2049) { $0.fixed(NetworkFileServer.handle(2, of: DisklessFileTree.self)); $0.opaque([120]) }
         XCTAssertEqual(try reply.word(), 2)
         // Handles and calls that make no sense.
         reply = try call(server, 100003, 2, 1, port: 2049) { $0.fixed([UInt8](repeating: 9, count: 32)) }
