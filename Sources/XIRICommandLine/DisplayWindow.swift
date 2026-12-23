@@ -255,7 +255,10 @@ enum DisplayWindowApplication {
         }
         emulationThread.stackSize = 8 << 20
         emulationThread.start()
-        withExtendedLifetime(controller) { application.run() }
+        // The guest goes on while the window is covered: no App Nap.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                             reason: "running the emulated machine")
+        withExtendedLifetime((controller, activity)) { application.run() }
         exit(0)
     }
 }

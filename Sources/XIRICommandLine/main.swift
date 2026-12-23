@@ -521,6 +521,8 @@ func runControlCommands() {
 
 func runEmulationAndReport() {
     let startTime = Date()
+    // Not the calendar clock: that one can be set back, and the guest would crawl until it caught up.
+    let pacingStart = ProcessInfo.processInfo.systemUptime
     var executedSoFar: UInt64 = 0
     var pacingSlack = 0.0
     while executedSoFar < instructionLimit {
@@ -566,7 +568,7 @@ func runEmulationAndReport() {
             // Keep guest time from running ahead of the wall clock, or the
             // guest's clocks, key repeat and screen saver all run fast.
             let emulatedSeconds = Double(executedSoFar) / Double(EmulatedTimeBase.processorClockHertz)
-            let ahead = emulatedSeconds - Date().timeIntervalSince(startTime) - pacingSlack
+            let ahead = emulatedSeconds - (ProcessInfo.processInfo.systemUptime - pacingStart) - pacingSlack
             if ahead > 0.002 { Thread.sleep(forTimeInterval: min(ahead, 0.05)) }
             else if ahead < -0.5 { pacingSlack += ahead }   // fell behind: do not try to catch up
         }
