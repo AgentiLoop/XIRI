@@ -53,23 +53,13 @@ struct WindowCopyPresentationGate {
     }
 }
 
-final class IndigoScreenView: NSView, NSMenuItemValidation {
+/// Takes discs and tapes dropped on a machine's window.
+class MachineView: NSView {
     let machine: IndigoMachine
-    private lazy var displaySource: IndigoScreenImageSource = {
-        if let graphics = machine.screenImageSource as? ExpressGraphics,
-           let renderer = ExpressGraphicsMetalScanout() {
-            return MetalScreenImageSource(graphics: graphics, renderer: renderer)
-        }
-        return machine.screenImageSource
-    }()
-    var lastDrawnGeneration: UInt64 = .max
 
-    init(machine: IndigoMachine) {
+    init(machine: IndigoMachine, frame: NSRect) {
         self.machine = machine
-        super.init(frame: NSRect(x: 0, y: 0, width: machine.screenImageSource.screenPixelWidth,
-                                 height: machine.screenImageSource.screenPixelHeight))
-        wantsLayer = true
-        layer?.magnificationFilter = .nearest
+        super.init(frame: frame)
         registerForDraggedTypes([.fileURL])
     }
 
@@ -90,6 +80,26 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
         // Not from inside the drag: a message box would hold up the Finder.
         DispatchQueue.main.async { [weak self] in self?.discWasDropped?(file) }
         return true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+}
+
+final class IndigoScreenView: MachineView, NSMenuItemValidation {
+    private lazy var displaySource: IndigoScreenImageSource = {
+        if let graphics = machine.screenImageSource as? ExpressGraphics,
+           let renderer = ExpressGraphicsMetalScanout() {
+            return MetalScreenImageSource(graphics: graphics, renderer: renderer)
+        }
+        return machine.screenImageSource
+    }()
+    var lastDrawnGeneration: UInt64 = .max
+
+    init(machine: IndigoMachine) {
+        super.init(machine: machine, frame: NSRect(x: 0, y: 0, width: machine.screenImageSource.screenPixelWidth,
+                                                   height: machine.screenImageSource.screenPixelHeight))
+        wantsLayer = true
+        layer?.magnificationFilter = .nearest
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -255,32 +265,43 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
 private var machineTitle: String { appMachine?.settings.name ?? "XIRI — SGI Indigo (IP20)" }
 
 final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuItemValidation {
+    let machine: IndigoMachine
     let window: NSWindow
-    let screenView: IndigoScreenView
-    var refreshTimer: Timer?
+    /// None on a machine without a graphics board: its window is the serial console's.
+    private let screenView: IndigoScreenView?
+    private var refreshTimer: Timer?
 
     init(machine: IndigoMachine) {
-        screenView = IndigoScreenView(machine: machine)
-        window = NSWindow(contentRect: screenView.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
-        super.init()
-        window.title = "\(machineTitle) — Click to capture mouse"
-        window.contentView = screenView
-        window.contentAspectRatio = screenView.frame.size
-        window.delegate = self
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(screenView)
-        NotificationCenter.default.addObserver(screenView, selector: #selector(IndigoScreenView.releaseMouseCapture),
-                                               name: NSApplication.willTerminateNotification, object: nil)
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.screenView.refreshIfChanged()
+        self.machine = machine
+        if machine.configuration.hasEntryGraphics {
+            let view = IndigoScreenView(machine: machine)
+            screenView = view
+            window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            super.init()
+            window.title = "\(machineTitle) — Click to capture mouse"
+            window.contentView = view
+            window.contentAspectRatio = view.frame.size
+            window.center()
+            NotificationCenter.default.addObserver(view, selector: #selector(IndigoScreenView.releaseMouseCapture),
+                                                   name: NSApplication.willTerminateNotification, object: nil)
+            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak view] _ in view?.refreshIfChanged() }
+            RunLoop.main.add(timer, forMode: .common)
+            refreshTimer = timer
+        } else {
+            let console = SerialConsoleWindow(machine: machine, title: machineTitle)
+            screenView = nil
+            window = console.window
+            super.init()
+            serialConsole = console
         }
-        RunLoop.main.add(timer, forMode: .common)
-        refreshTimer = timer
-        screenView.discWasDropped = { [weak self] file in self?.changeDisc(to: file) }
+        window.delegate = self
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        (window.contentView as? MachineView)?.discWasDropped = { [weak self] file in self?.changeDisc(to: file) }
         installMenus()
     }
+
+    private func releaseMouse() { screenView?.releaseMouseCapture() }
 
     // MARK: Menus
 
@@ -302,8 +323,10 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             machineMenu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         machineMenu.addItem(.separator())
-        machineMenu.addItem(withTitle: "Serial Console", action: #selector(showSerialConsole), keyEquivalent: "t").target = self
-        machineMenu.addItem(.separator())
+        if screenView != nil {
+            machineMenu.addItem(withTitle: "Serial Console", action: #selector(showSerialConsole), keyEquivalent: "t").target = self
+            machineMenu.addItem(.separator())
+        }
         machineMenu.addItem(withTitle: "Show Prints", action: #selector(showPrints), keyEquivalent: "").target = self
         machineMenu.addItem(withTitle: "Choose Folder for Prints…", action: #selector(choosePrintFolder), keyEquivalent: "").target = self
         // Neither can reach the guest.
@@ -325,7 +348,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         ejectTapeItem.target = self
         tapeMenu.addItem(ejectTapeItem)
         let mainMenu = NSMenu()
-        for menu in [applicationMenu, editMenu, machineMenu, discMenu] + (screenView.machine.tapeDrive == nil ? [] : [tapeMenu]) {
+        for menu in [applicationMenu, editMenu, machineMenu, discMenu] + (machine.tapeDrive == nil ? [] : [tapeMenu]) {
             let item = NSMenuItem()
             item.submenu = menu
             mainMenu.addItem(item)
@@ -334,14 +357,14 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        let drive = screenView.machine.compactDiscReader
+        let drive = machine.compactDiscReader
         if item === ejectItem {
             let name = drive?.imagePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
             item.title = name.map { "Eject " + $0 } ?? "Eject"
             return name != nil
         }
         if item === ejectTapeItem {
-            let name = screenView.machine.tapeDrive?.tapePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
+            let name = machine.tapeDrive?.tapePath.map { "“" + URL(fileURLWithPath: $0).lastPathComponent + "”" }
             item.title = name.map { "Eject " + $0 } ?? "Eject"
             return name != nil
         }
@@ -350,14 +373,14 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     }
 
     @objc private func openLibrary() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         MachineLibraryWindow.open()
     }
 
-    private lazy var serialConsole = SerialConsoleWindow(machine: screenView.machine, title: "\(machineTitle) — Serial Console")
+    private lazy var serialConsole = SerialConsoleWindow(machine: machine, title: "\(machineTitle) — Serial Console")
 
     @objc private func showSerialConsole() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         serialConsole.show()
     }
 
@@ -378,10 +401,10 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         func stop() {
             isEnding = true
             self.returnsToLibrary = returnsToLibrary
-            screenView.machine.requestStop(reason: reason)
+            machine.requestStop(reason: reason)
         }
         guard let appMachine else { return stop() }
-        screenView.releaseMouseCapture()
+        releaseMouse()
         // Asked already, or some other question is open.
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
@@ -430,12 +453,13 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     func machineHasStopped() {
         hasStopped = true
         if let appMachine {
-            _ = ScreenshotWriter.writePortableNetworkGraphic(screenView.machine.screenImageSource, to: appMachine.picturePath)
+            if screenView != nil { _ = ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: appMachine.picturePath) }
+            else { serialConsole.writePicture(to: appMachine.picturePath) }
             if !isEnding {
-                screenView.releaseMouseCapture()
+                releaseMouse()
                 let alert = NSAlert()
                 alert.messageText = "“\(appMachine.settings.name)” has stopped."
-                alert.informativeText = screenView.machine.stopReason ?? ""
+                alert.informativeText = machine.stopReason ?? ""
                 alert.runModal()
                 returnsToLibrary = true
             }
@@ -460,12 +484,12 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
 
     @objc private func showPrints() {
         guard let printFolder else { return }
-        screenView.releaseMouseCapture()
+        releaseMouse()
         NSWorkspace.shared.open(URL(fileURLWithPath: printFolder))
     }
 
     @objc private func choosePrintFolder() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -484,7 +508,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     @objc private func chooseSaveAndQuit() { askWhereToSave(quits: true) }
 
     private func askWhereToSave(quits: Bool) {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSSavePanel()
         panel.message = "The machine goes on from here later: Restore State, or xiri --resume."
         let formatter = DateFormatter()
@@ -495,13 +519,13 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             EmulationThread.perform {
                 let problem = saveMachine(to: folder.path)
                 if let problem { self?.tell("The machine could not be saved.", problem) }
-                else if quits { self?.screenView.machine.requestStop(reason: "saved to \(folder.path)") }
+                else if quits { self?.machine.requestStop(reason: "saved to \(folder.path)") }
             }
         }
     }
 
     @objc private func chooseRestore() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -528,7 +552,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     @objc private func ejectDisc() { changeDisc(to: nil) }
 
     @objc private func chooseDisc() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.message = "Choose a CD-ROM image for the Indigo’s drive, or a folder of songs to make an audio CD of."
@@ -542,12 +566,12 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
 
     /// Puts a disc in the drive, or takes it out if `file` is nil.
     private func changeDisc(to file: URL?, force: Bool = false) {
-        if let file, file.pathExtension.lowercased() == "tap", screenView.machine.tapeDrive != nil { return changeTape(to: file) }
-        guard let drive = screenView.machine.compactDiscReader else { return }
+        if let file, file.pathExtension.lowercased() == "tap", machine.tapeDrive != nil { return changeTape(to: file) }
+        guard let drive = machine.compactDiscReader else { return }
         do {
             if let file { try drive.insertDisc(imagePath: file.path, force: force) } else { try drive.ejectDisc(force: force) }
         } catch {
-            screenView.releaseMouseCapture()
+            releaseMouse()
             let alert = NSAlert()
             let isLocked = error is SCSIStorageDevice.DiscChangeError
             if isLocked {
@@ -570,7 +594,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     @objc private func ejectTape() { changeTape(to: nil) }
 
     @objc private func makeTape() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSSavePanel()
         panel.message = "The new tape goes into the Indigo’s drive."
         panel.nameFieldStringValue = "Backup.tap"
@@ -579,7 +603,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             panel.orderOut(nil)
             do {
                 // The panel has asked about replacing one that is there.
-                guard self?.screenView.machine.tapeDrive?.tapePath != file.path else { throw CocoaError(.fileWriteFileExists) }
+                guard self?.machine.tapeDrive?.tapePath != file.path else { throw CocoaError(.fileWriteFileExists) }
                 try Data().write(to: file, options: .atomic)
             } catch {
                 self?.tell("The tape could not be made.", error.localizedDescription)
@@ -590,7 +614,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     }
 
     @objc private func chooseTape() {
-        screenView.releaseMouseCapture()
+        releaseMouse()
         let panel = NSOpenPanel()
         panel.message = "Choose a tape (.tap), or a file such as a tar archive to be read from tape."
         panel.prompt = "Insert"
@@ -602,11 +626,11 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     }
 
     private func changeTape(to file: URL?, force: Bool = false) {
-        guard let drive = screenView.machine.tapeDrive else { return }
+        guard let drive = machine.tapeDrive else { return }
         do {
             if let file { try drive.insertTape(path: file.path, force: force) } else { try drive.ejectTape(force: force) }
         } catch {
-            screenView.releaseMouseCapture()
+            releaseMouse()
             guard error is SCSIStorageDevice.DiscChangeError else { return tell("The tape could not be used.", error.localizedDescription) }
             let alert = NSAlert()
             alert.messageText = "IRIX is using the tape."
@@ -620,15 +644,18 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        screenView.releaseMouseCapture()
-        ClipboardSharing.windowWasLeft()
+        releaseMouse()
+        if screenView != nil { ClipboardSharing.windowWasLeft() }
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { ClipboardSharing.windowWasEntered() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        // Without a screen there is no desktop to share with.
+        if screenView != nil { ClipboardSharing.windowWasEntered() }
+    }
 
     func windowWillClose(_ notification: Notification) {
-        screenView.releaseMouseCapture()
-        screenView.machine.requestStop(reason: "display window closed")
+        releaseMouse()
+        machine.requestStop(reason: "display window closed")
     }
 }
 

@@ -75,7 +75,9 @@ Back up disk and NVRAM images first. Use separate copies for separate running in
 .build/release/xiri --prom /path/to/ip20prom.bin --nvram /path/to/nvram.bin --disk /path/to/irix.img --no-graphics
 ```
 
-While the NVRAM's `console` is `g`, the PROM stops at its menu (choose 1 to start IRIX); after `setenv console d` in the command monitor it starts by itself.
+Add `--window` to have that [serial console](#the-serial-console) in a window instead, with the same menus as a machine with a screen. In the app, choose *None* under *Graphics*: IRIX then starts by itself, because the app also moves the PROM's console to the serial port. It moves it back when you choose a board again.
+
+On the command line that setting is yours. While the NVRAM's `console` is `g`, the PROM stops at its menu (choose 1 to start IRIX); after `setenv console d` in the command monitor it starts by itself.
 
 For a directly loaded kernel, use `--kernel /path/to/kernel` instead of a PROM. Run `.build/release/xiri --help` for all options. The CLI's older XS24 warning still says GL programs do not draw; the experimental coverage and limitations below are more specific.
 

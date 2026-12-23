@@ -54,7 +54,8 @@ usage: xiri [options]
                          eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
-  --window               show the graphics screen in a window (keys go to the SGI keyboard);
+  --window               show the graphics screen in a window (keys go to the SGI keyboard), or with
+                         --no-graphics the serial console;
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
   --no-sound             with --window, do not play the guest's sound on the Mac
@@ -309,9 +310,6 @@ if configuration.usesExperimentalXS24 && !runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil, configuration.hasEntryGraphics else {
         fail("--xs24 requires --prom and cannot use --kernel or --no-graphics", code: 2)
     }
-}
-if showsWindow && !configuration.hasEntryGraphics {
-    fail("--window needs a graphics board and cannot be used with --no-graphics", code: 2)
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,

@@ -31,7 +31,7 @@ nonisolated(unsafe) var restoreNotes = [String]()
         // Its paging file is made anew at every start, and what was in it is gone.
         if disklessTree != nil { throw SavedMachineError("a machine started with --diskless cannot be saved") }
         try SavedMachine.save(machine, host: host, to: folder) { unfinished in
-            _ = ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: unfinished + "/screen.png")
+            if machine.configuration.hasEntryGraphics { _ = ScreenshotWriter.writePortableNetworkGraphic(machine.screenImageSource, to: unfinished + "/screen.png") }
             SerialConsole.shared.save(toFolder: unfinished)
         }
         report(String(format: "saved the machine to %@ in %.1f s", folder, Date().timeIntervalSince(start)))

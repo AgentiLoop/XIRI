@@ -84,6 +84,10 @@ final class MachineLibraryModel: ObservableObject {
                 return tell("The saved state could not be discarded.", error.localizedDescription)
             }
         }
+        var machine = machine
+        if !goesOn {
+            do { try machine.adaptConsole() } catch { return tell("The machine’s PROM settings could not be changed.", error.localizedDescription) }
+        }
         start(machine, goesOn)
     }
 }
@@ -98,7 +102,7 @@ struct MachineLibraryView: View {
                     MachinePicture(machine: machine).frame(width: 60, height: 48).clipShape(RoundedRectangle(cornerRadius: 4))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(machine.settings.name).lineLimit(1)
-                        Text(machine.hasSavedState ? "Saved" : machine.settings.graphicsBoard.title).font(.caption).foregroundStyle(.secondary)
+                        Text(machine.hasSavedState ? "Saved" : machine.settings.graphicsBoard == .none ? "No graphics" : machine.settings.graphicsBoard.title).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 2)
@@ -138,7 +142,8 @@ private struct MachinePicture: View {
     let machine: LibraryMachine
 
     var body: some View {
-        if let image = NSImage(contentsOfFile: machine.hasSavedState ? machine.savedStatePath + "/screen.png" : machine.picturePath) {
+        // A machine without a screen has no picture in its saved state.
+        if let image = (machine.hasSavedState ? NSImage(contentsOfFile: machine.savedStatePath + "/screen.png") : nil) ?? NSImage(contentsOfFile: machine.picturePath) {
             Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
         } else {
             LinearGradient(colors: [Color(red: 0.36, green: 0.28, blue: 0.62), Color(red: 0.16, green: 0.11, blue: 0.32)], startPoint: .top, endPoint: .bottom)
@@ -153,6 +158,7 @@ extension MachineSettings.GraphicsBoard {
         case .entry: return "Entry graphics"
         case .xs24: return "XS24"
         case .xs24z: return "XS24 with Z-buffer"
+        case .none: return "None"
         }
     }
 }
@@ -200,7 +206,9 @@ private struct MachineDetailView: View {
                     Picker("Graphics", selection: $machine.settings.graphicsBoard) {
                         ForEach(MachineSettings.GraphicsBoard.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    if machine.settings.graphicsBoard != .entry {
+                    if machine.settings.graphicsBoard == .none {
+                        Text("Like SGI’s Indigo server: the machine is used through its serial console.").font(.callout).foregroundStyle(.secondary)
+                    } else if machine.settings.graphicsBoard != .entry {
                         Text("IRIX must have been installed with an XS24 board fitted.").font(.callout).foregroundStyle(.secondary)
                     }
                     Picker("Memory", selection: $machine.settings.megabytes) {

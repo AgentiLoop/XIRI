@@ -6,7 +6,7 @@ import Foundation
 import XIRI
 
 struct MachineSettings: Codable, Equatable {
-    enum GraphicsBoard: String, Codable, CaseIterable { case entry, xs24, xs24z }
+    enum GraphicsBoard: String, Codable, CaseIterable { case entry, xs24, xs24z, none }
     enum Drive: String, Codable, CaseIterable { case none, empty, disc }
 
     var name = "Indigo"
@@ -14,6 +14,8 @@ struct MachineSettings: Codable, Equatable {
     var discDrive = Drive.empty, discPath = ""
     var hasTapeDrive = false, tapePath = ""
     var graphicsBoard = GraphicsBoard.entry
+    /// The library, not a person, has set the PROM's console to the serial port.
+    var movedConsole = false
     var megabytes = 64
     var hasNetwork = true, playsSound = true, usesMicrophone = false, sharesClipboard = true
     /// Empty: none.
@@ -27,7 +29,7 @@ struct MachineSettings: Codable, Equatable {
         func read<Value: Decodable>(_ key: CodingKeys, _ value: inout Value) { value = (try? values.decode(Value.self, forKey: key)) ?? value }
         read(.name, &name); read(.promPath, &promPath); read(.diskPath, &diskPath); read(.discDrive, &discDrive); read(.discPath, &discPath)
         read(.hasTapeDrive, &hasTapeDrive); read(.tapePath, &tapePath)
-        read(.graphicsBoard, &graphicsBoard); read(.megabytes, &megabytes); read(.hasNetwork, &hasNetwork); read(.playsSound, &playsSound)
+        read(.movedConsole, &movedConsole); read(.graphicsBoard, &graphicsBoard); read(.megabytes, &megabytes); read(.hasNetwork, &hasNetwork); read(.playsSound, &playsSound)
         read(.usesMicrophone, &usesMicrophone); read(.sharesClipboard, &sharesClipboard); read(.sharedFolder, &sharedFolder); read(.printFolder, &printFolder)
     }
 
@@ -72,6 +74,7 @@ struct MachineSettings: Codable, Equatable {
             case .entry: break
             case .xs24: list.append("--xs24")
             case .xs24z: list.append("--xs24z")
+            case .none: list.append("--no-graphics")
             }
         }
         if !hasNetwork { list.append("--no-network") } else if !sharedFolder.isEmpty { list += ["--share", sharedFolder] }
@@ -94,6 +97,22 @@ struct LibraryMachine: Identifiable, Equatable {
     var picturePath: String { path("screen.png") }
     var savedStatePath: String { path("Saved." + SavedMachine.folderExtension) }
     var hasSavedState: Bool { FileManager.default.fileExists(atPath: savedStatePath) }
+
+    /// Without a board the PROM starts IRIX by itself only if its console is
+    /// on the serial port; with one, the console belongs on the screen again.
+    mutating func adaptConsole() throws {
+        let hasBoard = settings.graphicsBoard != .none
+        guard !hasBoard || settings.movedConsole else { return }
+        let memory = [UInt8](FileManager.default.contents(atPath: nonvolatileMemoryPath) ?? Data()), isSerial = BootPROMSettings.usesSerialConsole(memory)
+        var changed: [UInt8]?
+        if !hasBoard, isSerial != true { changed = isSerial == nil ? BootPROMSettings.withSerialConsole : BootPROMSettings.settingConsole(toSerialPort: true, in: memory) }
+        if hasBoard, isSerial == true { changed = BootPROMSettings.settingConsole(toSerialPort: false, in: memory) }
+        if let changed {
+            try Data(changed).write(to: URL(fileURLWithPath: nonvolatileMemoryPath), options: .atomic)
+            settings.movedConsole = !hasBoard
+        } else if hasBoard { settings.movedConsole = false }
+        try save()
+    }
 
     func save() throws {
         let encoder = JSONEncoder()

@@ -33,7 +33,7 @@ final class SerialConsole: @unchecked Sendable {
     }
 }
 
-final class SerialConsoleView: NSView, NSMenuItemValidation {
+final class SerialConsoleView: MachineView, NSMenuItemValidation {
     private typealias Place = (line: Int, column: Int)
     private static let margin: CGFloat = 8
     private static let background = NSColor(srgbRed: 0.07, green: 0.05, blue: 0.13, alpha: 1)
@@ -50,10 +50,10 @@ final class SerialConsoleView: NSView, NSMenuItemValidation {
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), boldFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .bold)
     private var cell = NSSize(width: 8, height: 16)
 
-    init(console: SerialConsole, send: @escaping ([UInt8]) -> Void) {
+    init(machine: IndigoMachine, console: SerialConsole, send: @escaping ([UInt8]) -> Void) {
         self.console = console
         self.send = send
-        super.init(frame: .zero)
+        super.init(machine: machine, frame: .zero)
         setFrameSize(Self.size(fontSize: 13))
         fitFont()
         setAccessibilityElement(true)
@@ -262,12 +262,12 @@ final class SerialConsoleView: NSView, NSMenuItemValidation {
 }
 
 final class SerialConsoleWindow {
-    private let window: NSWindow
+    let window: NSWindow
     private let view: SerialConsoleView
     private var timer: Timer?
 
     init(machine: IndigoMachine, title: String) {
-        view = SerialConsoleView(console: .shared) { machine.consoleSerialChannel.enqueueHostInput($0) }
+        view = SerialConsoleView(machine: machine, console: .shared) { machine.consoleSerialChannel.enqueueHostInput($0) }
         window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = title
@@ -285,6 +285,12 @@ final class SerialConsoleWindow {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    func writePicture(to path: String) {
+        guard let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: picture)
+        try? picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     func show() {
