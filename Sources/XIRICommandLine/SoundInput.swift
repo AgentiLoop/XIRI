@@ -40,6 +40,32 @@ final class SoundFileInput: SoundInput {
     var diagnosticSummary: String { "  input from \(name)\n" }
 }
 
+/// A cable from the CD-ROM drive's audio jacks to the guest's line input.
+final class CompactDiscInput: SoundInput {
+    /// Four sectors, against the drive's and the converter's different steps.
+    private let buffer = AudioInputBuffer(reserve: 4 * 588)
+    private var resampler = AudioInputResampler()
+
+    func append(_ sector: [UInt8]) {
+        let frames = audioFrames(ofSector: sector)
+        buffer.append(count: frames.count) { frames[$0] }
+    }
+
+    func nextFrame(sampleRate: Double) -> SIMD2<Float> {
+        resampler.frame(inputRate: 44100, outputRate: sampleRate, next: buffer.next)
+    }
+
+    var diagnosticSummary: String {
+        "  input from the CD-ROM drive: \(buffer.receivedFrameCount) frames, \(buffer.gapCount) gaps, \(buffer.droppedFrameCount) dropped\n"
+    }
+}
+
+/// The frames of CD audio, -1...1.
+func audioFrames(ofSector sector: [UInt8]) -> [SIMD2<Float>] {
+    func sample(_ index: Int) -> Float { Float(Int16(bitPattern: UInt16(sector[index]) | UInt16(sector[index + 1]) << 8)) / 32768 }
+    return stride(from: 0, to: sector.count, by: 4).map { SIMD2(sample($0), sample($0 + 2)) }
+}
+
 /// A sound file as a digital source, such as a CD player: at its own rate and
 /// bit for bit up to 24 bits when that is 32, 44.1 or 48 kHz, else converted
 /// to 48 kHz.

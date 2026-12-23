@@ -184,6 +184,14 @@ public final class IndigoMachine {
         }
 
         timedDevices = [audioSystem, ethernetController, memoryController, interruptController, keyboardMouseSerialController, serialPortsController, scsiController]
+        for drive in scsiController.targets.values where drive.deviceKind == .compactDiscReader {
+            // Music keeps its pitch as the audio system's does.
+            drive.playbackClock = { [audioSystem, processor] in
+                audioSystem.followsHostClock ? ProcessInfo.processInfo.systemUptime
+                    : Double(processor.executedInstructionCount) / Double(EmulatedTimeBase.processorClockHertz)
+            }
+            timedDevices.append(drive)
+        }
         if configuration.hasEntryGraphics && !configuration.usesExperimentalXS24 { timedDevices.append(entryGraphics) }
         if let expressGraphics { timedDevices.append(expressGraphics) }
         scsiController.interruptLineSetter = { [interruptController] asserted in

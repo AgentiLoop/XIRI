@@ -205,7 +205,16 @@ IRIX mounts SGI (EFS) and ISO 9660 discs on `/CDROM` by itself after a few secon
 
 With ISO 9660 discs, the first `eject` in IRIX 5.3 can say "Unable to eject"; a second one works. IRIX looks at the drive before its own ISO 9660 program has let go of it.
 
-Images are plain sector files (`.iso`, `.img`). Audio CDs are not supported yet.
+Images are plain sector files (`.iso`, `.img`, raw 2352-byte `.bin`) or CUE sheets (`.cue`) with their files, data and audio tracks alike.
+
+### Audio CDs
+
+Insert a **folder of songs** and it becomes an audio CD: any sound files the Mac can read, in the order the Finder lists them by name, up to 99 tracks and 99 minutes. A single song or a `.cue` sheet works too. IRIX 5.3 has two players for it, on the CD-ROM drive you started with:
+
+- **`cdman`** reads the samples from the disc and plays them through the Indigo's own audio hardware, bit for bit up to its digital output. It can save them to a file.
+- **`cdplayer`** lets the drive play by itself. You hear the drive's headphone jack through the Mac. `--audio-input cdrom` (or `listen cdrom` in the control file) also runs a cable from the drive to the Indigo's line input, for recording in IRIX: choose the line input in `apanel`.
+
+One player at a time can use the drive, and `cdplayer` refuses a disc that starts with a data track. `--record-audio` saves the Indigo's sound, so `cdman` but not `cdplayer`. Songs at 44.1 kHz and 16 bits are unchanged; others are converted. Not modelled: CD-TEXT, catalogue numbers, and further indexes within a track.
 
 ## Debugging and automation
 
@@ -213,7 +222,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 
 | Option | Purpose |
 |---|---|
-| `--cdrom /path/to/install.iso` | Attach a guest install CD image, or `empty` for a drive without a disc |
+| `--cdrom /path/to/install.iso` | Attach a guest install CD image, a folder of songs, or `empty` for a drive without a disc |
 | `--memory 64` | Set main memory in MB |
 | `--dump-state` | Print processor and device state on exit |
 | `--instructions N` | Stop after a bounded instruction count |

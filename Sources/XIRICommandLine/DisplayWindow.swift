@@ -79,7 +79,7 @@ final class IndigoScreenView: NSView {
     private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
         guard machine.compactDiscReader != nil,
               let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              files.count == 1, !files[0].hasDirectoryPath else { return nil }
+              files.count == 1 else { return nil }
         return files[0]
     }
 
@@ -291,7 +291,8 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
     @objc private func chooseDisc() {
         screenView.releaseMouseCapture()
         let panel = NSOpenPanel()
-        panel.message = "Choose a CD-ROM image for the Indigo’s drive."
+        panel.canChooseDirectories = true
+        panel.message = "Choose a CD-ROM image for the Indigo’s drive, or a folder of songs to make an audio CD of."
         panel.prompt = "Insert"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let file = panel.url else { return }

@@ -10,7 +10,8 @@ usage: xiri [options]
   --prom <file>          boot a real IP20 boot PROM image instead
   --nvram <file>         256-byte NVRAM image (created/updated when the PROM saves settings)
   --disk <file>          SCSI hard disk image at ID 1 (use --scsi for other IDs)
-  --cdrom <file>|empty   SCSI CD-ROM drive at ID 4 with this image in it, or without a disc. Discs can be
+  --cdrom <file>|empty   SCSI CD-ROM drive at ID 4 with this image in it, or without a disc. A folder of songs
+                         becomes an audio CD; a .cue file and its files work too. Discs can be
                          changed while the machine runs: from the CD-ROM menu, by dropping an image on
                          the window, or with the control commands insert and eject
   --scsi <id>:<file>[:cdrom]  attach a SCSI disk (or CD-ROM) image at any ID; <id>:empty:cdrom for an empty drive
@@ -33,11 +34,11 @@ usage: xiri [options]
                          shot <file.png> | trace on|off | faults on|off | commands | quit |
                          gr2log <file>|off (XS24: log command FIFO and HQ2 register accesses) |
                          record <file.wav>|off (sound output),
-                         listen <sound file>|microphone|microphone:<name>|off
+                         listen <sound file>|microphone|microphone:<name>|cdrom|off
                          (sound input),
                          digital-in <sound file>|loopback|off,
                          digital-out <file.wav>|off,
-                         insert <image> (put a disc in the CD-ROM drive), eject,
+                         insert <image or folder> (put a disc in the CD-ROM drive), eject,
                          eject force (even if the guest has locked the drive),
                          audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
@@ -45,9 +46,10 @@ usage: xiri [options]
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
   --no-sound             with --window, do not play the guest's sound on the Mac
-  --audio-input <sound file>|microphone|microphone:<name>  what the guest's
+  --audio-input <sound file>|microphone|microphone:<name>|cdrom  what the guest's
                          microphone and line jacks hear: the file, repeated, or
-                         the Mac's default input or the one with that name
+                         the Mac's default input or the one with that name, or
+                         the CD-ROM drive while it plays an audio CD
   --digital-input <sound file>|loopback  what is connected to the guest's digital
                          audio input: the file, repeated, or its own output
   --digital-output <file.wav>  save the digital audio output bit for bit, 24-bit
@@ -108,6 +110,8 @@ var sharedFolder: String?, sharesReadOnly = false
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
+/// The CD-ROM drive's own headphones.
+var discSoundOutput: SoundOutput?
 var digitalAudioRecorder: DigitalAudioFileRecorder?
 var digitalInputName: String?, digitalOutputPath: String?
 var runsAtFullSpeed = false
@@ -297,6 +301,11 @@ do {
     FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
     exit(1)
 }
+func reportOmittedSongs() {
+    guard let count = machine.compactDiscReader?.omittedSongCount, count > 0 else { return }
+    FileHandle.standardError.write("xiri: \(count) songs did not fit on the disc\r\n".data(using: .utf8)!)
+}
+reportOmittedSongs()
 machine.compactDiscReader?.guestEjectedDiscHandler = { path in
     FileHandle.standardError.write("xiri: the guest ejected \(path)\r\n".data(using: .utf8)!)
 }
@@ -331,13 +340,15 @@ if hasNetwork {
 }
 if showsWindow && playsSound {
     soundOutput = SoundOutput()
+    if machine.compactDiscReader != nil { discSoundOutput = SoundOutput() }
 }
 /// "microphone", "microphone:" and part of a device's name, "off" or the path
-/// of a sound file. Only the first two ever open a device of the Mac.
+/// of a sound file; or "cdrom". Only the first two ever open a device of the Mac.
 func connectSoundInput(_ name: String) {
     soundInput = nil
     switch name {
     case "off": break
+    case "cdrom": soundInput = CompactDiscInput()
     case "microphone": soundInput = MicrophoneInput(deviceName: nil)
     case _ where name.hasPrefix("microphone:"): soundInput = MicrophoneInput(deviceName: String(name.dropFirst(11)))
     default:
@@ -370,6 +381,11 @@ func connectDigitalOutput(_ path: String) {
 }
 if let digitalInputName { connectDigitalInput(digitalInputName) }
 if let digitalOutputPath { connectDigitalOutput(digitalOutputPath) }
+machine.compactDiscReader?.audioSectorHandler = { sector in
+    (soundInput as? CompactDiscInput)?.append(sector)
+    guard let discSoundOutput else { return }
+    for frame in audioFrames(ofSector: sector) { discSoundOutput.append(left: frame.x, right: frame.y, sampleRate: 44100) }
+}
 machine.audioSystem.outputFrameHandler = { left, right, sampleRate in
     soundOutput?.append(left: left, right: right, sampleRate: sampleRate)
     audioRecorder?.append(left: left, right: right, sampleRate: sampleRate)
@@ -590,6 +606,7 @@ func runControlCommands() {
             if argument != "off" { startRecordingAudio(argument) }
         case "audio":
             let summary = machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "") + (soundInput?.diagnosticSummary ?? "")
+                + (discSoundOutput.map { "  CD-ROM drive:\n" + $0.diagnosticSummary } ?? "")
             FileHandle.standardError.write(summary.data(using: .utf8)!)
         case "digital-in": connectDigitalInput(argument)
         case "digital-out": connectDigitalOutput(argument)
@@ -600,7 +617,7 @@ func runControlCommands() {
                 continue
             }
             do {
-                if command == "insert" { try drive.insertDisc(imagePath: argument) } else { try drive.ejectDisc(force: argument == "force") }
+                if command == "insert" { try drive.insertDisc(imagePath: argument); reportOmittedSongs() } else { try drive.ejectDisc(force: argument == "force") }
             } catch SCSIStorageDevice.DiscChangeError.discIsLocked {
                 FileHandle.standardError.write("xiri: the guest has locked the CD-ROM drive; eject the disc there first\n".data(using: .utf8)!)
             } catch {

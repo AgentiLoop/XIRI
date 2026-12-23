@@ -8,6 +8,10 @@
 // can be changed while the machine runs, as SCSI-2 describes for removable
 // media: NOT READY without a disc, a unit attention after a new one, and
 // START STOP UNIT and PREVENT ALLOW MEDIUM REMOVAL for ejecting and locking.
+// It plays audio CDs (CompactDiscPlayer.swift) and hands their samples to the
+// computer: with a block length of 2352 or 2368 bytes, READ returns audio
+// sectors, the longer ones followed by 16 bytes with the disc's time, as IRIX
+// 5.3's CD audio library expects them from a TOSHIBA drive.
 
 import Foundation
 
@@ -18,15 +22,17 @@ public struct SCSICommandOutcome {
     public static let checkConditionStatus: UInt8 = 0x02
 }
 
-public final class SCSIStorageDevice {
+public final class SCSIStorageDevice: TimedDevice {
     public enum DeviceKind { case hardDisk, compactDiscReader }
     public enum DiscChangeError: Error { case discIsLocked }
 
     public let deviceKind: DeviceKind
-    /// The image in the drive; nil for a CD-ROM drive without a disc.
-    private var loadedImagePath: String?
-    var imageFileHandle: FileHandle?
-    public private(set) var imageSizeInBytes: UInt64 = 0
+    /// The hard disk's image.
+    private var imageFileHandle: FileHandle?
+    private var imageSizeInBytes: UInt64 = 0
+    /// The CD-ROM drive's disc, if there is one.
+    private var disc: CompactDisc?
+    private var player = CompactDiscPlayer()
     public private(set) var logicalBlockLength: UInt32 = 512
     public let isReadOnly: Bool
     var senseKey: UInt8 = 0
@@ -38,6 +44,11 @@ public final class SCSIStorageDevice {
     private let lock = NSLock()
     /// Called on the emulation thread after the guest has ejected the disc, with the image's path.
     public var guestEjectedDiscHandler: ((String) -> Void)?
+    /// What the drive's own audio jacks put out while it plays: 588 frames of
+    /// 44.1 kHz, 16-bit stereo, low byte first. Called on the emulation thread.
+    public var audioSectorHandler: (([UInt8]) -> Void)?
+    /// Seconds of the clock the drive plays by; the emulated machine's without it.
+    var playbackClock: (() -> Double)?
 
     /// An `imagePath` of nil is a CD-ROM drive without a disc.
     public init(imagePath: String?, deviceKind: DeviceKind) throws {
@@ -45,32 +56,32 @@ public final class SCSIStorageDevice {
         let writable = deviceKind == .hardDisk && imagePath.map(FileManager.default.isWritableFile(atPath:)) == true
         isReadOnly = !writable
         guard let imagePath else { return }
+        if deviceKind == .compactDiscReader { disc = try CompactDisc(path: imagePath); return }
         let url = URL(fileURLWithPath: imagePath)
         let handle = writable ? try FileHandle(forUpdating: url) : try FileHandle(forReadingFrom: url)
         imageSizeInBytes = try handle.seekToEnd()
         imageFileHandle = handle
-        loadedImagePath = imagePath
     }
 
     // MARK: Changing discs from the host
 
-    public var imagePath: String? { lock.withLock { loadedImagePath } }
+    public var imagePath: String? { lock.withLock { disc?.path } }
+
+    /// Songs of a folder that did not fit on the disc made of it.
+    public var omittedSongCount: Int { lock.withLock { disc?.omittedSongCount ?? 0 } }
 
     /// The guest has locked the drive's door, as IRIX does while the disc is mounted.
-    public var isDiscLocked: Bool { lock.withLock { preventsRemoval && imageFileHandle != nil } }
+    public var isDiscLocked: Bool { lock.withLock { preventsRemoval && disc != nil } }
 
-    /// Puts a disc in, taking out the one that is there. If the image cannot be
-    /// read, or the disc is locked and `force` is false, nothing changes.
+    /// Puts a disc in, taking out the one that is there: an image, a CUE sheet
+    /// or a folder of songs (CompactDisc.swift). If the image cannot be read, or the disc is locked and `force` is false, nothing changes.
     public func insertDisc(imagePath: String, force: Bool = false) throws {
         precondition(deviceKind == .compactDiscReader)
-        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: imagePath))
-        let size = try handle.seekToEnd()
+        let newDisc = try CompactDisc(path: imagePath)
         try lock.withLock {
-            if preventsRemoval, imageFileHandle != nil, !force { throw DiscChangeError.discIsLocked }
+            if preventsRemoval, disc != nil, !force { throw DiscChangeError.discIsLocked }
             removeDisc()
-            imageFileHandle = handle
-            imageSizeInBytes = size
-            loadedImagePath = imagePath
+            disc = newDisc
             mediumHasChanged = true
         }
     }
@@ -78,24 +89,44 @@ public final class SCSIStorageDevice {
     public func ejectDisc(force: Bool = false) throws {
         precondition(deviceKind == .compactDiscReader)
         try lock.withLock {
-            if preventsRemoval, imageFileHandle != nil, !force { throw DiscChangeError.discIsLocked }
+            if preventsRemoval, disc != nil, !force { throw DiscChangeError.discIsLocked }
             removeDisc()
         }
     }
 
     private func removeDisc() {
-        try? imageFileHandle?.close()
-        imageFileHandle = nil
-        imageSizeInBytes = 0
-        loadedImagePath = nil
+        disc = nil
+        player = CompactDiscPlayer()
         mediumHasChanged = false
         preventsRemoval = false
     }
 
-    /// A reset of the SCSI bus unlocks the door.
-    func busWasReset() { lock.withLock { preventsRemoval = false } }
+    /// A reset of the SCSI bus unlocks the door and stops the music.
+    func busWasReset() { lock.withLock { preventsRemoval = false; player.stop() } }
 
-    public var logicalBlockCount: UInt32 { UInt32(truncatingIfNeeded: imageSizeInBytes / UInt64(logicalBlockLength)) }
+    // MARK: Playing
+
+    public func advanceEmulatedTime(toInstructionCount currentInstructionCount: UInt64) {
+        guard player.state == .playing else { return }
+        let time = playbackClock?() ?? Double(currentInstructionCount) / Double(EmulatedTimeBase.processorClockHertz)
+        while let sector = nextAudioSector(at: time) { audioSectorHandler?(sector) }
+    }
+
+    private func nextAudioSector(at time: Double) -> [UInt8]? {
+        lock.withLock {
+            guard let disc, let position = player.sectorDue(at: time) else { return nil }
+            return (try? disc.readAudio(sector: position)) ?? [UInt8](repeating: 0, count: CompactDisc.audioSectorLength)
+        }
+    }
+
+    // MARK: Blocks
+
+    private var readsAudio: Bool { logicalBlockLength > CompactDisc.dataSectorLength }
+
+    public var logicalBlockCount: UInt32 {
+        if let disc { return readsAudio ? UInt32(disc.leadOut) : UInt32(truncatingIfNeeded: disc.dataByteCount / UInt64(logicalBlockLength)) }
+        return UInt32(truncatingIfNeeded: imageSizeInBytes / UInt64(logicalBlockLength))
+    }
 
     /// Length of the CDB for an operation code (SCSI-2 group codes).
     public static func commandDescriptorBlockLength(forOperationCode operationCode: UInt8) -> Int {
@@ -140,6 +171,7 @@ public final class SCSIStorageDevice {
             return checkCondition(senseKey: 0x05, additionalSenseCode: 0x21) // LBA out of range
         }
         do {
+            if let disc { return try readDisc(disc, logicalBlockAddress: Int(logicalBlockAddress), blockCount: blockCount) }
             guard let imageFileHandle else { return checkCondition(senseKey: 0x02, additionalSenseCode: 0x3a) }
             try imageFileHandle.seek(toOffset: UInt64(logicalBlockAddress) * UInt64(logicalBlockLength))
             let byteCount = blockCount * Int(logicalBlockLength)
@@ -148,6 +180,131 @@ public final class SCSIStorageDevice {
             return good(data)
         } catch {
             return checkCondition(senseKey: 0x03, additionalSenseCode: 0x11) // unrecovered read error
+        }
+    }
+
+    /// The laser is in one place: reading ends the music.
+    private func readDisc(_ disc: CompactDisc, logicalBlockAddress: Int, blockCount: Int) throws -> SCSICommandOutcome {
+        player.stop(at: logicalBlockAddress / blocksPerSector)
+        guard readsAudio else {
+            let offset = UInt64(logicalBlockAddress) * UInt64(logicalBlockLength)
+            guard let data = try disc.readData(offset: offset, byteCount: blockCount * Int(logicalBlockLength)) else {
+                return checkCondition(senseKey: 0x05, additionalSenseCode: 0x64) // illegal mode for this track
+            }
+            return good(data)
+        }
+        var data: [UInt8] = []
+        data.reserveCapacity(blockCount * Int(logicalBlockLength))
+        for sector in logicalBlockAddress..<logicalBlockAddress + blockCount {
+            guard let audio = try disc.readAudio(sector: sector) else {
+                return checkCondition(senseKey: 0x05, additionalSenseCode: 0x64)
+            }
+            data += audio
+            if Int(logicalBlockLength) > audio.count { data += timeCode(of: disc, at: sector) }
+        }
+        return good(data)
+    }
+
+    /// The disc's own time, from the subcode channel: control, 1 for "position",
+    /// track, index, time in the track and time on the disc, in BCD.
+    private func timeCode(of disc: CompactDisc, at sector: Int) -> [UInt8] {
+        guard let track = disc.track(at: sector) else { return [UInt8](repeating: 0, count: 16) }
+        let numbers = [track.number, 1] + Self.minutesSecondsFrames(max(0, sector - track.start))
+            + Self.minutesSecondsFrames(sector + CompactDisc.leadInSectors)
+        return [Self.control(of: track), 1] + numbers.map { UInt8(($0 / 10) << 4 | $0 % 10) } + [UInt8](repeating: 0, count: 6)
+    }
+
+    private static func minutesSecondsFrames(_ sectors: Int) -> [Int] {
+        let seconds = sectors / CompactDisc.sectorsPerSecond
+        return [seconds / 60, seconds % 60, sectors % CompactDisc.sectorsPerSecond]
+    }
+
+    /// The control bits: 4 for data, 0 for audio of two channels.
+    private static func control(of track: CompactDisc.Track) -> UInt8 { track.isAudio ? 0 : 4 }
+
+    /// Blocks shorter than a sector are counted, too, in the addresses of the disc's contents.
+    private var blocksPerSector: Int { max(1, CompactDisc.dataSectorLength / Int(logicalBlockLength)) }
+
+    /// A place on the disc in the four bytes of READ TOC and READ SUB-CHANNEL.
+    private func address(ofSector sector: Int, inMinutes: Bool, isRelative: Bool = false) -> [UInt8] {
+        if inMinutes {
+            return [0] + Self.minutesSecondsFrames(sector + (isRelative ? 0 : CompactDisc.leadInSectors)).map { UInt8($0) }
+        }
+        return withUnsafeBytes(of: UInt32(sector * blocksPerSector).bigEndian, Array.init)
+    }
+
+    private func tableOfContents(_ disc: CompactDisc, _ commandBlock: [UInt8]) -> SCSICommandOutcome {
+        let inMinutes = commandBlock[1] & 0x02 != 0, firstWanted = Int(commandBlock[6])
+        guard let first = disc.tracks.first, let last = disc.tracks.last, firstWanted <= last.number || firstWanted == 0xaa else {
+            return checkCondition(senseKey: 0x05, additionalSenseCode: 0x24)
+        }
+        var entries: [UInt8] = []
+        for track in disc.tracks where track.number >= firstWanted {
+            entries += [0, 0x10 | Self.control(of: track), UInt8(track.number), 0] + address(ofSector: track.start, inMinutes: inMinutes)
+        }
+        entries += [0, 0x10 | Self.control(of: last), 0xaa, 0] + address(ofSector: disc.leadOut, inMinutes: inMinutes)
+        let length = entries.count + 2
+        return good([UInt8(length >> 8), UInt8(length & 0xff), UInt8(first.number), UInt8(last.number)] + entries,
+                    allocationLength: Int(commandBlock[7]) << 8 | Int(commandBlock[8]))
+    }
+
+    private func subchannel(_ disc: CompactDisc, _ commandBlock: [UInt8]) -> SCSICommandOutcome {
+        let inMinutes = commandBlock[1] & 0x02 != 0
+        var data: [UInt8] = []
+        if commandBlock[2] & 0x40 != 0 {
+            data = [commandBlock[3]]
+            switch commandBlock[3] {
+            case 1:
+                let position = min(player.position, disc.leadOut - 1)
+                guard let track = disc.track(at: position) else { break }
+                data += [0x10 | Self.control(of: track), UInt8(track.number), position < track.start ? 0 : 1]
+                data += address(ofSector: position, inMinutes: inMinutes)
+                data += address(ofSector: max(0, position - track.start), inMinutes: inMinutes, isRelative: true)
+            case 2, 3: data += [UInt8](repeating: 0, count: 19) // catalogue number and ISRC: none
+            default: return checkCondition(senseKey: 0x05, additionalSenseCode: 0x24)
+            }
+        }
+        return good([0, player.takeStatus(), 0, UInt8(data.count)] + data, allocationLength: Int(commandBlock[7]) << 8 | Int(commandBlock[8]))
+    }
+
+    private func play(_ disc: CompactDisc, from start: Int?, to end: Int?, paused: Bool = false) -> SCSICommandOutcome {
+        guard let start, let end, start >= 0, start < disc.leadOut, start <= end else {
+            return checkCondition(senseKey: 0x05, additionalSenseCode: 0x24)
+        }
+        return player.play(disc, from: start, to: end, paused: paused) ? good() : checkCondition(senseKey: 0x05, additionalSenseCode: 0x64)
+    }
+
+    /// The commands that play; nil for any other.
+    private func executeAudioCommand(_ disc: CompactDisc, _ commandBlock: [UInt8]) -> SCSICommandOutcome? {
+        func number(_ range: ClosedRange<Int>) -> Int { commandBlock[range].reduce(0) { $0 << 8 | Int($1) } }
+        func decimal(_ index: Int) -> Int { Int(commandBlock[index] >> 4) * 10 + Int(commandBlock[index] & 15) }
+        func sector(_ minutes: Int, _ seconds: Int, _ frames: Int) -> Int {
+            (minutes * 60 + seconds) * CompactDisc.sectorsPerSecond + frames - CompactDisc.leadInSectors
+        }
+        func track(_ number: Int) -> CompactDisc.Track? { disc.tracks.first { $0.number == number } }
+        switch commandBlock[0] {
+        case 0x42: return subchannel(disc, commandBlock)
+        case 0x45, 0xa5: // PLAY AUDIO(10) and (12)
+            let start = number(2...5) == 0xffff_ffff ? player.position : number(2...5) / blocksPerSector
+            return play(disc, from: start, to: start + (commandBlock[0] == 0x45 ? number(7...8) : number(6...9)) / blocksPerSector)
+        case 0x47: // PLAY AUDIO MSF
+            let isHere = commandBlock[3...5].allSatisfy { $0 == 0xff }
+            return play(disc, from: isHere ? player.position : sector(Int(commandBlock[3]), Int(commandBlock[4]), Int(commandBlock[5])),
+                        to: sector(Int(commandBlock[6]), Int(commandBlock[7]), Int(commandBlock[8])))
+        case 0x48: // PLAY AUDIO TRACK INDEX; every track has one index
+            let last = disc.tracks.last { $0.number <= Int(commandBlock[7]) }
+            return play(disc, from: track(Int(commandBlock[4]))?.start, to: last.map(disc.end))
+        case 0x4b: // PAUSE RESUME
+            return player.setPaused(commandBlock[8] & 1 == 0) ? good() : checkCondition(senseKey: 0x05, additionalSenseCode: 0x2c)
+        case 0xc0: // TOSHIBA AUDIO TRACK SEARCH: by block, time or track; plays to the end, or waits there
+            let start: Int?
+            switch commandBlock[9] >> 6 {
+            case 0: start = number(2...5) / blocksPerSector
+            case 1: start = sector(decimal(2), decimal(3), decimal(4))
+            default: start = track(decimal(2))?.start
+            }
+            return play(disc, from: start, to: disc.leadOut, paused: commandBlock[1] & 1 == 0)
+        default: return nil
         }
     }
 
@@ -215,9 +372,9 @@ public final class SCSIStorageDevice {
     /// Executes one command. `dataFromInitiator` holds the DATA OUT bytes, if any.
     public func executeCommand(_ commandBlock: [UInt8], dataFromInitiator: [UInt8]) -> SCSICommandOutcome {
         lock.lock()
-        let pathBefore = loadedImagePath
+        let pathBefore = disc?.path
         let outcome = executeLockedCommand(commandBlock, dataFromInitiator: dataFromInitiator)
-        let ejectedPath = loadedImagePath == nil ? pathBefore : nil
+        let ejectedPath = disc == nil ? pathBefore : nil
         lock.unlock()
         if let ejectedPath { guestEjectedDiscHandler?(ejectedPath) }
         return outcome
@@ -232,16 +389,17 @@ public final class SCSIStorageDevice {
             return checkCondition(senseKey: 0x06, additionalSenseCode: 0x28) // medium may have changed
         }
         switch commandBlock[0] {
-        case 0x00, 0x01, 0x08, 0x0b, 0x25, 0x28, 0x2b, 0x2f, 0x43:
-            return imageFileHandle == nil ? checkCondition(senseKey: 0x02, additionalSenseCode: 0x3a) : nil // medium not present
+        case 0x00, 0x01, 0x08, 0x0b, 0x25, 0x28, 0x2b, 0x2f, 0x42, 0x43, 0x45, 0x47, 0x48, 0x4b, 0xa5, 0xa8, 0xc0:
+            return disc == nil ? checkCondition(senseKey: 0x02, additionalSenseCode: 0x3a) : nil // medium not present
         default: return nil
         }
     }
 
     private func startStopCompactDisc(_ flags: UInt8) -> SCSICommandOutcome {
         let loadsOrEjects = flags & 0x02 != 0, starts = flags & 0x01 != 0
-        if starts { return imageFileHandle == nil ? checkCondition(senseKey: 0x02, additionalSenseCode: 0x3a) : good() }
-        if loadsOrEjects, imageFileHandle != nil {
+        if starts { return disc == nil ? checkCondition(senseKey: 0x02, additionalSenseCode: 0x3a) : good() }
+        if !loadsOrEjects { player.stop() }
+        if loadsOrEjects, disc != nil {
             if preventsRemoval { return checkCondition(senseKey: 0x05, additionalSenseCode: 0x53) } // removal prevented
             removeDisc()
         }
@@ -250,6 +408,7 @@ public final class SCSIStorageDevice {
 
     private func executeLockedCommand(_ commandBlock: [UInt8], dataFromInitiator: [UInt8]) -> SCSICommandOutcome {
         if let condition = removableMediumCondition(commandBlock) { return condition }
+        if let disc, let outcome = executeAudioCommand(disc, commandBlock) { return outcome }
         let operationCode = commandBlock[0]
         func bigEndian32(_ index: Int) -> UInt32 {
             UInt32(commandBlock[index]) << 24 | UInt32(commandBlock[index + 1]) << 16 | UInt32(commandBlock[index + 2]) << 8 | UInt32(commandBlock[index + 3])
@@ -273,6 +432,11 @@ public final class SCSIStorageDevice {
         case 0x1e where deviceKind == .compactDiscReader: // PREVENT ALLOW MEDIUM REMOVAL
             preventsRemoval = commandBlock[4] & 0x01 != 0
             return good()
+        case 0x01 where deviceKind == .compactDiscReader, 0x0b where deviceKind == .compactDiscReader,
+             0x2b where deviceKind == .compactDiscReader: // REZERO, SEEK(6/10)
+            let address = operationCode == 0x01 ? 0 : operationCode == 0x2b ? bigEndian32(2) : bigEndian32(0) & 0x1f_ffff
+            player.stop(at: min(Int(address) / blocksPerSector, max(0, (disc?.leadOut ?? 0) - 1)))
+            return good()
         case 0x04, 0x1b, 0x1e, 0x2f, 0x35, 0x01, 0x0b, 0x2b, 0x1d, 0x16, 0x17:
             return good() // FORMAT, START STOP, PREVENT ALLOW, VERIFY, SYNC CACHE, REZERO, SEEK(6/10), SEND DIAG, RESERVE, RELEASE
         case 0x12: // INQUIRY
@@ -283,6 +447,8 @@ public final class SCSIStorageDevice {
             return readBlocks(logicalBlockAddress: address, blockCount: commandBlock[4] == 0 ? 256 : Int(commandBlock[4]))
         case 0x28: // READ(10)
             return readBlocks(logicalBlockAddress: bigEndian32(2), blockCount: Int(commandBlock[7]) << 8 | Int(commandBlock[8]))
+        case 0xa8: // READ(12)
+            return readBlocks(logicalBlockAddress: bigEndian32(2), blockCount: Int(bigEndian32(6)))
         case 0x0a: // WRITE(6)
             let address = (UInt32(commandBlock[1] & 0x1f) << 16) | UInt32(commandBlock[2]) << 8 | UInt32(commandBlock[3])
             return writeBlocks(logicalBlockAddress: address, data: dataFromInitiator)
@@ -299,17 +465,13 @@ public final class SCSIStorageDevice {
         case 0x15: // MODE SELECT(6): accept a block-length change in the block descriptor
             if dataFromInitiator.count >= 12 && dataFromInitiator[3] >= 8 {
                 let requestedLength = UInt32(dataFromInitiator[9]) << 16 | UInt32(dataFromInitiator[10]) << 8 | UInt32(dataFromInitiator[11])
-                if requestedLength == 512 || requestedLength == 2048 || (deviceKind == .hardDisk && requestedLength == 512) {
+                if requestedLength == 512 || requestedLength == 2048
+                    || (deviceKind == .compactDiscReader && (requestedLength == 2352 || requestedLength == 2368)) {
                     logicalBlockLength = requestedLength
                 }
             }
             return good()
-        case 0x43 where deviceKind == .compactDiscReader: // READ TOC: one data track
-            let lastAddress = logicalBlockCount
-            let toc: [UInt8] = [0, 18, 1, 1,
-                                0, 0x14, 1, 0, 0, 0, 0, 0,
-                                0, 0x14, 0xaa, 0, UInt8(lastAddress >> 24), UInt8((lastAddress >> 16) & 0xff), UInt8((lastAddress >> 8) & 0xff), UInt8(lastAddress & 0xff)]
-            return good(toc, allocationLength: Int(commandBlock[7]) << 8 | Int(commandBlock[8]))
+        case 0x43 where disc != nil: return tableOfContents(disc!, commandBlock)
         case 0x3c: // READ BUFFER
             return good([0, 0, 0, 0], allocationLength: Int(commandBlock[8]))
         case 0x3b: return good() // WRITE BUFFER
