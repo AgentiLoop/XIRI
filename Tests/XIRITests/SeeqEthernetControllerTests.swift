@@ -125,12 +125,39 @@ final class SeeqEthernetControllerTests: XCTestCase {
         putDescriptor(transmitRing, 0xc000_8000 | 70, 0x8000_0000 | (buffers + 0x800), transmitRing)
         write(0x3c, 0)
         write(0x50, receiveRing); write(0x38, 0x4000)
-        write(0x20, transmitRing); write(0x34, 0x40_0000)
+        write(0x10, transmitRing); write(0x34, 0x40_0000)
         run(microseconds: 500)
         XCTAssertTrue(cable.sent.isEmpty)
         XCTAssertEqual(machine.physicalAddressSpace.copyFromPhysicalMemory(physicalAddress: buffers + 2, byteCount: 70), own)
         XCTAssertEqual(read(0x114) & 2, 0)
         machine.ethernetController.link = nil
         XCTAssertEqual(read(0x114) & 2, 2, "no carrier")
+    }
+
+    /// The boot PROM's driver: descriptors 20 bytes apart, the ring's address
+    /// written once, and sent frames freed up to the one register 0x24 names.
+    func testBootPROMSendsFrameAfterFrameWithoutNamingTheDescriptorAgain() {
+        let ring = transmitRing + 8, frames = (0..<3).map { frame(to: station, count: 60 + $0, seed: UInt8($0)) }
+        for (index, frame) in frames.enumerated() {
+            let place = UInt32(index)
+            machine.physicalAddressSpace.copyIntoPhysicalMemory(frame, physicalAddress: buffers + place * 0x800)
+            putDescriptor(ring + place * 20, 0x8000_0000 | UInt32(frame.count), 0x8000_0000 | (buffers + place * 0x800), ring + (place + 1) % 3 * 20)
+        }
+        write(0x10, ring)
+        for index in 0..<3 as Range<UInt32> {
+            write(0x34, 0x40_0000)
+            run(microseconds: 200)
+            XCTAssertEqual(read(0x34) & 0x40_0000, 0)
+            XCTAssertEqual(read(0x24), ring + index * 20)
+        }
+        XCTAssertEqual(cable.sent, frames)
+    }
+
+    func testLinkShowsOnTheMousePortsCarrierDetect() {
+        func carrierDetect() -> UInt64 { (machine.keyboardMouseSerialController.readRegister(offset: 0x3, byteCount: 1) ?? 0) & 8 }
+        XCTAssertEqual(carrierDetect(), 0, "low with a link")
+        machine.ethernetController.link = nil
+        XCTAssertEqual(carrierDetect(), 8)
+        XCTAssertEqual((machine.serialPortsController.readRegister(offset: 0x3, byteCount: 1) ?? 0) & 8, 8)
     }
 }

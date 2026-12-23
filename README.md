@@ -128,7 +128,25 @@ The default route needs no configuration: IRIX's `routed` learns it from the emu
 
 Connections *to* the guest need a forwarded port. `--forward 2323:23` lets `telnet 127.0.0.1 2323` on the Mac reach IRIX; only programs on this Mac can use it. **IRIX 5.3 is decades out of date and has accounts without passwords**, so think before exposing it further.
 
-Not included: network booting, incoming UDP, IPv6, and Ethernet bridging to the local network.
+### Booting and installing over the network
+
+`--netboot <folder or image>` makes the router a boot server: BOOTP, TFTP and the remote shell IRIX installs software through. It offers the files of a folder, or of an SGI disk or CD image, which it reads itself (EFS, which macOS cannot mount). Without the option there is no boot server.
+
+**Install IRIX 5.3 without a CD drive:** start with `--netboot "IRIX 5.3.img"` and a labelled disk, press Esc at startup, and choose *Install System Software*, then *Remote Directory*:
+
+| Question | Answer |
+|---|---|
+| Your IP address | 10.0.2.15 |
+| Name of the remote host | 10.0.2.2 |
+| Remote directory | /dist |
+
+`inst` then finds its distribution by itself.
+
+**Boot one file:** in the PROM's command monitor, `boot -f bootp()unix root=dks0d1s0` loads `unix` from the root of the folder; `boot -f bootp()/dist/sa(sashARCS)` starts the standalone shell from a CD. In IRIX, `tftp 10.0.2.2` and `rsh 10.0.2.2 ls -l /` reach the same files.
+
+Everything is read-only. No program of the Mac runs for the guest: the remote shell knows `ls`, `dd`, `cat` and `echo`, carries them out itself, and follows links only inside the folder. Not included: diskless workstations, which need an NFS server.
+
+Not included in the network: incoming UDP, IPv6, and Ethernet bridging to the local network.
 
 ## Debugging and automation
 
@@ -143,6 +161,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 | `--screenshot /absolute/path/image.png` | Save the display on exit |
 | `--control /path/to/control.txt` | Consume appended control commands |
 | `--forward 2323:23` | Lead a TCP port of this Mac to the guest |
+| `--netboot /path/to/folder-or-image` | Boot or install the guest over the network |
 | `--record-audio /path/to/out.wav` | Save the sound output, 48 kHz stereo |
 | `--trace-bus` | Report unclaimed bus accesses |
 

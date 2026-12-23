@@ -187,6 +187,9 @@ public final class IndigoMachine {
         }
         keyboardMouseSerialController.interruptLineSetter = serialInterruptUpdater
         serialPortsController.interruptLineSetter = serialInterruptUpdater
+        // The mouse port's carrier detect input tells of the Ethernet cable:
+        // low with a link. IRIX and the boot PROM look there.
+        keyboardMouseSerialController.channelB.carrierDetectProvider = { [unowned self] in ethernetController.link == nil }
         // Ten bits a character at 9600 baud, IRIX's console rate.
         for channel in [serialPortsController.channelA, serialPortsController.channelB] {
             channel.receiveCharacterInterval = 1042 * EmulatedTimeBase.processorInstructionsPerMicrosecond

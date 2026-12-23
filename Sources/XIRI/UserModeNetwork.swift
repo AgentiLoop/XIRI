@@ -12,6 +12,10 @@
 // A guest that runs a routing daemon, as IRIX does unless told otherwise,
 // learns its default route from the RIP announcements sent here.
 //
+// With files to offer, the router is a boot server as well: BOOTP and TFTP
+// (NetworkBootServer.swift) and the remote shell IRIX installs software
+// through (RemoteInstallShell.swift).
+//
 // Written from the protocol specifications (RFC 768, 791, 792, 793, 826, 959,
 // 1058, 1071). Everything but the frame queue belongs to the network's own thread.
 
@@ -79,12 +83,19 @@ public final class UserModeNetwork: EthernetLink {
     private var guestAddress = defaultGuest
     private var listeners = [(descriptor: Int32, guestPort: UInt16)]()
     private let hostNameServer: IPv4Address?
+    private var bootServer: NetworkBootServer?
+    /// Work for the network's thread, from others.
+    private var requests = [() -> Void]()
     private var nextPort: UInt16 = 49152
     private var nextIdentification: UInt16 = 1
 
     /// Nil when a forwarded port is taken; `errno` says why.
-    public init?(forwards: [Forward] = [], nameServer: IPv4Address? = nil) {
+    public init?(forwards: [Forward] = [], nameServer: IPv4Address? = nil, bootSource: NetworkBootSource? = nil,
+                 bootReport: @escaping (String) -> Void = { _ in }) {
         hostNameServer = nameServer ?? Self.systemNameServer()
+        bootServer = bootSource.map {
+            NetworkBootServer(source: $0, address: Self.gateway, nameServer: Self.nameServer, defaultGuest: Self.defaultGuest, report: bootReport)
+        }
         guard pipe(&wakePipe) == 0 else { return nil }
         for descriptor in wakePipe { Self.makeNonblocking(descriptor) }
         for forward in forwards {
@@ -165,9 +176,12 @@ public final class UserModeNetwork: EthernetLink {
     private func run() {
         while true {
             lock.lock()
-            let frames = framesFromGuest, isOver = hasStopped
+            let frames = framesFromGuest, isOver = hasStopped, newRequests = requests
             framesFromGuest.removeAll()
+            requests.removeAll()
             lock.unlock()
+            // Requests are answered even at the end: a thread waits for them.
+            for request in newRequests { request() }
             if isOver { break }
             for frame in frames { receiveFromGuest(frame) }
             serveTimers()
@@ -207,6 +221,9 @@ public final class UserModeNetwork: EthernetLink {
         if let time = announcementTime, now >= time { announceDefaultRoute(); announcementTime = now + 30 }
         for connection in connections.values {
             if let time = connection.repeatTime, now >= time { repeatUnacknowledged(connection) }
+        }
+        for (guestPort, datagram) in bootServer?.repeatUnacknowledged(now: now) ?? [] {
+            sendDatagram(from: Self.gateway, datagram.port, to: guestPort, datagram.content)
         }
         for (key, flow) in flows where now - flow.lastUse > 120 { close(flow.descriptor); flows[key] = nil }
         for (key, echo) in echoes where now - echo.lastUse > 30 { close(echo.descriptor); echoes[key] = nil }
@@ -257,6 +274,11 @@ public final class UserModeNetwork: EthernetLink {
             guestHardwareAddress = hardwareSource
             guestAddress = source
             announcementTime = Self.now
+        }
+        if bootServer != nil, bytes[9] == 17, isGroup || destination == Self.gateway, length >= headerLength + 8,
+           Self.half(bytes, headerLength + 2) == 67 {
+            receiveBootRequest(Array(bytes[(headerLength + 8)..<length]))
+            return
         }
         guard !isGroup, destination.value >> 28 < 14, source.value != 0 else { return }
         guestHardwareAddress = hardwareSource
@@ -378,6 +400,51 @@ public final class UserModeNetwork: EthernetLink {
         sendDatagram(from: Self.gateway, 520, to: 520, message)
     }
 
+    // MARK: Booting
+
+    private func receiveBootRequest(_ request: [UInt8]) {
+        guard let (reply, guest, hardwareAddress) = bootServer?.answer(toBootRequest: request) else { return }
+        guestHardwareAddress = hardwareAddress
+        guestAddress = guest
+        sendDatagram(from: Self.gateway, 67, to: 68, reply)
+    }
+
+    /// A connection to the remote shell: a pair of sockets, one end treated
+    /// like a host's connection, the other served by the shell's thread.
+    private func openRemoteShell() -> Int32? {
+        guard let source = bootServer?.source, let (near, far) = Self.socketPair() else { return nil }
+        RemoteInstallShellSession(source: source, descriptor: far) { [weak self] port in self?.openShellErrorConnection(guestPort: port) }.start()
+        return near
+    }
+
+    private static func socketPair() -> (near: Int32, far: Int32)? {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return nil }
+        makeNonblocking(pair[0])
+        _ = fcntl(pair[1], F_SETFD, FD_CLOEXEC)
+        var yes: Int32 = 1
+        for descriptor in pair { setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size)) }
+        return (pair[0], pair[1])
+    }
+
+    /// From a shell's thread. The guest accepts it only from a port below 1024.
+    private func openShellErrorConnection(guestPort: UInt16) -> Int32? {
+        guard let (near, far) = Self.socketPair() else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard !hasStopped else { close(near); close(far); return nil }
+        requests.append { [self] in
+            for port in (513...1023 as ClosedRange<UInt16>).reversed() {
+                let key = ConnectionKey(guestPort: guestPort, address: Self.gateway, port: port)
+                guard connections[key] == nil else { continue }
+                openToGuest(Connection(key: key, descriptor: near, opensToGuest: true))
+                return
+            }
+            close(near)
+        }
+        wake()
+        return far
+    }
+
     // MARK: UDP
 
     private final class Flow {
@@ -394,6 +461,12 @@ public final class UserModeNetwork: EthernetLink {
         guard payload.count >= 8 else { return }
         let port = Self.half(payload, 0), destinationPort = Self.half(payload, 2), length = Int(Self.half(payload, 4))
         guard length >= 8, length <= payload.count else { return }
+        if packet.destination == Self.gateway, bootServer?.serves(port: destinationPort) == true {
+            if let answer = bootServer!.receive(Array(payload[8..<length]), from: port, to: destinationPort, now: Self.now) {
+                sendDatagram(from: Self.gateway, answer.port, to: port, answer.content)
+            }
+            return
+        }
         if flows[port] == nil {
             guard flows.count < 256 else { return }
             let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
@@ -712,7 +785,8 @@ public final class UserModeNetwork: EthernetLink {
     private func openConnection(_ key: ConnectionKey, sequence: UInt32, window: Int, options: ArraySlice<UInt8>) {
         var target = hostAddress(for: key.address)
         if key.address == Self.nameServer, key.port == 53, let hostNameServer { target = hostNameServer }
-        guard connections.count < 512, let descriptor = openHostConnection(to: target, port: key.port) else {
+        let isShell = bootServer != nil && key.address == Self.gateway && key.port == 514
+        guard connections.count < 512, let descriptor = isShell ? openRemoteShell() : openHostConnection(to: target, port: key.port) else {
             sendSegment(key: key, Flag.reset | Flag.acknowledge, sequence: 0, acknowledgement: sequence &+ 1)
             return
         }

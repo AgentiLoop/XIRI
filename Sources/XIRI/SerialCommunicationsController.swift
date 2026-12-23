@@ -34,6 +34,8 @@ public final class SerialChannel {
     var transmitInterruptPending = false
     var receiveInterruptPending = false
     var externalStatusInterruptPending = false
+    /// The state of the carrier detect input, asserted without it.
+    var carrierDetectProvider: (() -> Bool)?
     /// Receives every byte the guest transmits on this channel.
     public var transmittedByteHandler: ((UInt8) -> Void)?
 
@@ -172,7 +174,7 @@ public final class SerialCommunicationsController: MemoryMappedDevice, TimedDevi
             channel.moveHostInputIntoReceiver()
             let receiveCharacterAvailable: UInt8 = channel.receiveQueue.isEmpty ? 0 : 0x01
             let transmitBufferEmpty: UInt8 = 0x04
-            let dataCarrierDetect: UInt8 = 0x08
+            let dataCarrierDetect: UInt8 = channel.carrierDetectProvider?() ?? true ? 0x08 : 0
             let clearToSend: UInt8 = 0x20
             return receiveCharacterAvailable | transmitBufferEmpty | dataCarrierDetect | clearToSend
         case 1, 5: return 0x01 // all sent, no errors

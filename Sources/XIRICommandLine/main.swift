@@ -51,6 +51,8 @@ usage: xiri [options]
   --record-audio <file.wav>  save everything the audio system plays, 48 kHz stereo
   --no-network           leave the Ethernet cable unplugged. Otherwise the guest reaches the Internet through
                          this Mac: gateway 10.0.2.2 (the Mac itself), name server 10.0.2.3, guest 10.0.2.15
+  --netboot <folder or image>  boot the guest over the network from the files of a folder, or of
+                         an SGI disk or CD image; IRIX can install itself that way too
   --forward <port>:<guest port>  lead a TCP port of this Mac to the guest, e.g. 2323:23 for telnet (repeatable)
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
@@ -86,6 +88,7 @@ var audioRecorder: AudioFileRecorder?
 var playsSound = true
 var soundInputName: String?
 var hasNetwork = true
+var networkBootPath: String?
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
@@ -172,6 +175,7 @@ while !commandLineArguments.isEmpty {
         configuration.environmentVariables.append(("ConsoleIn", "keyboard()"))
     case "--window": showsWindow = true
     case "--no-network": hasNetwork = false
+    case "--netboot": networkBootPath = nextValue()
     case "--forward":
         let ports = nextValue().split(separator: ":").map { UInt16($0) }
         guard ports.count == 2, let hostPort = ports[0], let guestPort = ports[1] else {
@@ -222,7 +226,18 @@ do {
     exit(1)
 }
 if hasNetwork {
-    guard let network = UserModeNetwork(forwards: networkForwards) else {
+    var bootSource: NetworkBootSource?
+    if let networkBootPath {
+        bootSource = openNetworkBootSource(path: networkBootPath)
+        guard bootSource != nil else {
+            FileHandle.standardError.write("xiri: --netboot \(networkBootPath) is neither a folder nor an image with an EFS file system\n".data(using: .utf8)!)
+            exit(1)
+        }
+    }
+    let network = UserModeNetwork(forwards: networkForwards, bootSource: bootSource) { text in
+        FileHandle.standardError.write("xiri: network boot: \(text)\n".data(using: .utf8)!)
+    }
+    guard let network else {
         FileHandle.standardError.write("xiri: could not set up the network: \(String(cString: strerror(errno)))\n".data(using: .utf8)!)
         exit(1)
     }

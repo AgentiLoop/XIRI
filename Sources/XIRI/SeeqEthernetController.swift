@@ -61,7 +61,8 @@ public final class SeeqEthernetController: TimedDevice {
         static let transmitActive: UInt32 = 0x40_0000, receiveActive: UInt32 = 0x4000
         static let reset: UInt32 = 1, interruptPending: UInt32 = 2, normalMode: UInt32 = 4, overflow: UInt32 = 8
     }
-    private static let addressMask: UInt32 = 0x1fff_fff0, bufferMask: UInt32 = 0x0fff_ffff
+    /// Descriptors lie on any word: the boot PROM has them 20 bytes apart.
+    private static let addressMask: UInt32 = 0x1fff_fffc, bufferMask: UInt32 = 0x0fff_ffff
     private static let largestFrame = 1518
 
     private subscript(_ offset: Int) -> UInt32 {
@@ -192,7 +193,12 @@ public final class SeeqEthernetController: TimedDevice {
 
     private func startTransmission() {
         guard transmission == nil else { return }
-        var address = self[Channel.currentTransmit], frame = [UInt8]()
+        var address = self[Channel.nextTransmit], frame = [UInt8]()
+        // Where the frame begins stays readable after its end: the boot PROM
+        // frees what it has sent up to there.
+        self[Channel.previousFrame] = self[Channel.currentFrame]
+        self[Channel.currentFrame] = address
+        self[Channel.currentTransmit] = address
         // A ring has 256 descriptors; more in one frame is a loop.
         for _ in 0..<256 {
             let entry = descriptor(at: address)
@@ -221,16 +227,15 @@ public final class SeeqEthernetController: TimedDevice {
         self[Channel.transmitStatus] = self[Channel.transmitStatus] & Channel.transmitActive | UInt32(transmitStatus) << 16
         self[Channel.transmitCount] = entry.count
         self[Channel.currentTransmit] = lastDescriptor
+        // The channel starts again from here, stopped or not. IRIX's driver
+        // sets the register before each start, the boot PROM's only once.
+        self[Channel.nextTransmit] = entry.next
         let interrupts = entry.count & 0x8000 != 0 && transmitCommand & Self.goodTransmission != 0
         if interrupts || entry.buffer & 0x8000_0000 != 0 {
             self[Channel.transmitStatus] &= ~Channel.transmitActive
             if interrupts { requestInterrupt() }
             return
         }
-        self[Channel.currentTransmit] = entry.next
-        self[Channel.nextTransmit] = entry.next
-        self[Channel.previousFrame] = self[Channel.currentFrame]
-        self[Channel.currentFrame] = entry.next
         startTransmission()
     }
 

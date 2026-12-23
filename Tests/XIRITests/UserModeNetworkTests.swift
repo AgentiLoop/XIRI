@@ -263,6 +263,100 @@ final class UserModeNetworkTests: XCTestCase {
         XCTAssertEqual(String(decoding: buffer[0..<7], as: UTF8.self), "login: ")
     }
 
+    // MARK: Booting
+
+    private func startBootNetwork(fileSize: Int) throws -> [UInt8] {
+        let folder = NSTemporaryDirectory() + "xiri-netboot-\(UUID().uuidString)", bytes = (0..<fileSize).map { UInt8(truncatingIfNeeded: $0 * 31 >> 3) }
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: folder) }
+        try Data(bytes).write(to: URL(fileURLWithPath: folder + "/sa"))
+        network.stop()
+        network = try XCTUnwrap(UserModeNetwork(bootSource: openNetworkBootSource(path: folder)))
+        return bytes
+    }
+
+    func testAMachineWithoutAnAddressBootsAFile() throws {
+        let bytes = try startBootNetwork(fileSize: 1300)
+        var request = [UInt8](repeating: 0, count: 300)
+        request.replaceSubrange(0..<8, with: [1, 1, 6, 0, 1, 2, 3, 4])
+        request.replaceSubrange(28..<34, with: guestHardware)
+        request.replaceSubrange(108..<111, with: Array("/sa".utf8))
+        // From 0.0.0.0 to everyone, without a checksum.
+        let datagram = half(68) + half(67) + half(308) + [0, 0] + request
+        var header: [UInt8] = [0x45, 0] + half(20 + datagram.count) + [0, 1, 0, 0, 64, 17, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
+        header.replaceSubrange(10..<12, with: half(Int(UserModeNetwork.checksum(header[...]))))
+        network.sendFrame([UInt8](repeating: 0xff, count: 6) + guestHardware + [8, 0] + header + datagram)
+        let reply = try XCTUnwrap(nextPacket(17))
+        XCTAssertEqual(reply.source, gateway); XCTAssertEqual(number(reply.payload, 0, 4), 67 << 16 | 68)
+        XCTAssertEqual(Array(reply.payload[24..<28]), guest)
+        arrive()
+
+        func send(_ content: [UInt8], to port: Int) { sendPacket(17, to: gateway, half(700) + half(port) + half(8 + content.count) + [0, 0] + content) }
+        send([0, 1] + Array("/sa".utf8) + [0] + Array("octet".utf8) + [0], to: 69)
+        var received = [UInt8]()
+        while true {
+            let block = try XCTUnwrap(nextPacket(17)).payload
+            XCTAssertEqual(block[9], 3)
+            received += block[12...]
+            send([0, 4, block[10], block[11]], to: number(block, 0, 2))
+            if block.count < 524 { break }
+        }
+        XCTAssertEqual(received, bytes)
+    }
+
+    /// As inst does it: rcmd with an error connection, a shell, a long dd, and
+    /// an interrupt in the middle of it.
+    func testRemoteShellReadsAFileAndCanBeInterrupted() throws {
+        let bytes = try startBootNetwork(fileSize: 3_000_000)
+        arrive()
+        var next = connectToHost(514), sent: UInt32 = 1001
+        func type(_ content: [UInt8]) { sendSegment(from: 1500, to: gateway, 514, sent, next, 0x18, content); sent &+= UInt32(content.count) }
+        type(Array("1022".utf8) + [0])
+        // The second connection comes from a port only a server may use.
+        var opening: Segment?
+        while opening == nil { let segment = try XCTUnwrap(nextSegment()); if segment.flags == 2 { opening = segment } }
+        let errorPort = opening!.sourcePort
+        XCTAssertEqual(opening!.port, 1022); XCTAssertLessThan(errorPort, 1024)
+        var errorNext = opening!.sequence &+ 1
+        sendSegment(from: 1022, to: gateway, errorPort, 7000, errorNext, 0x12)
+        type(Array("root".utf8) + [0] + Array("guest".utf8) + [0] + Array("/bin/sh".utf8) + [0])
+
+        var output = [UInt8](), errors = [UInt8]()
+        /// Takes in what comes until a condition holds.
+        func listen(until isDone: () -> Bool) {
+            let end = Date().addingTimeInterval(20)
+            while !isDone(), Date() < end {
+                guard let segment = nextSegment(within: 1), !segment.content.isEmpty else { continue }
+                if segment.port == 1500 {
+                    if segment.sequence == next { output += segment.content; next &+= UInt32(segment.content.count) }
+                    sendSegment(from: 1500, to: gateway, 514, sent, next, 0x10)
+                } else {
+                    if segment.sequence == errorNext { errors += segment.content; errorNext &+= UInt32(segment.content.count) }
+                    sendSegment(from: 1022, to: gateway, errorPort, 7001, errorNext, 0x10)
+                }
+            }
+            XCTAssertTrue(isDone())
+        }
+        func ends(_ text: String) -> () -> Bool { { output.suffix(text.utf8.count).elementsEqual(text.utf8) } }
+        func command(_ text: String, _ mark: String) { type(Array("\(text) ; ( status=$? ; trap '' 2 ; echo '\(mark)' ; echo '\(mark)'$status 1>&2 )\n".utf8)) }
+        listen { output == [0] }
+        type(Array("trap : 2\n".utf8))
+        output = []
+        command("dd if=/sa bs=1024 iseek=2900", "1IsDone")
+        listen(until: ends("1IsDone\n"))
+        XCTAssertEqual(output.dropLast(8).count, bytes.count - 2900 * 1024)
+        XCTAssertEqual(Array(output.dropLast(8)), Array(bytes[(2900 * 1024)...]))
+        listen { String(decoding: errors, as: UTF8.self).hasSuffix("1IsDone0\n") }
+
+        output = []
+        command("dd if=/sa bs=1024", "2IsDone")
+        listen { output.count > 100_000 }
+        sendSegment(from: 1022, to: gateway, errorPort, 7001, errorNext, 0x18, [2])
+        listen(until: ends("2IsDone\n"))
+        XCTAssertLessThan(output.count, 2_000_000)
+        XCTAssertEqual(Array(output.prefix(100_000)), Array(bytes[..<100_000]))
+    }
+
     // MARK: FTP
 
     func testActiveTransfersBecomePassive() {
