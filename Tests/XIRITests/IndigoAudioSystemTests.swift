@@ -79,7 +79,7 @@ final class IndigoAudioSystemTests: XCTestCase {
         audio.outputFrameHandler = { frames.append(($0, $1, $2)) }
         start([0x08f4ac, 0x006000, 0x08f4ad, 0x003100, // movep to CRA, CRB
                0x08f4a4, 0x006a01, 0x08f4a4, 0x002a01, 0x08f4a4, 0x006a01, // output rate 48 kHz
-               0x54f400, 0x0000ff, 0x5c7000, 0x00fffc, 0x54f400, 0x000080, 0x5c7000, 0x00fffd,
+               0x54f400, 0x0000ff, 0x5c7000, 0x00fffd, 0x54f400, 0x000080, 0x5c7000, 0x00fffc,
                0x54f400, 0x400000, 0x55f400, 0xc00000, // a1 0.5, b1 -0.5
                0x0aae86, 0x00e016, 0x547000, 0x00ffef, // wait for TDE, send a1
                0x0aae86, 0x00e01a, 0x557000, 0x00ffef, // wait for TDE, send b1
@@ -91,6 +91,95 @@ final class IndigoAudioSystemTests: XCTestCase {
         XCTAssertEqual(last.1, -0.5 * 128 / 255, accuracy: 1e-6)
         XCTAssertEqual(last.2, 48000, accuracy: 0.01)
         XCTAssertGreaterThan(audio.playedFrameCount, 0)
+    }
+
+    // MARK: Input
+
+    /// Writes converter registers as hdsp.lod does, then stores what arrives
+    /// from word 0 of shared memory on. The input clock starts last.
+    private func startReceiving(_ registers: [UInt32]) {
+        var program: [UInt32] = [0x08f4ac, 0x006000, 0x08f4ad, 0x003100, 0x60f400, 0x008000] // r0 = $8000
+        for register in registers { for strobe: UInt32 in [0x6000, 0x2000, 0x6000] { program += [0x08f4a4, strobe | register] } }
+        let loop = 0xe000 + UInt32(program.count)
+        program += [0x0aae87, loop, 0x54f000, 0x00ffef, 0x5c5800, 0x0af080, loop] // RDF, move x:$ffef,a1, move a1,y:(r0)+
+        start(program)
+    }
+    private func received(_ index: UInt32) -> Float { Float(Int32(bitPattern: read(0x60000 + index * 4) << 8) >> 8) / 8_388_608 }
+
+    func testLineInputKeepsChannelsApartAndAttenuatesEach() {
+        var rates = Set<Double>(), count: Float = 0
+        audio.inputFrameProvider = { rates.insert($0); count += 1; return SIMD2(count / 1024, -count / 1024) }
+        startReceiving([0x031, 0x138, 0x921]) // Line, 12 and 14 steps, 16 kHz.
+        run(milliseconds: 5)
+        XCTAssertEqual(rates, [16000])
+        for frame in 0..<60 as Range<UInt32> {
+            XCTAssertEqual(received(frame * 2), Float(frame + 1) / 1024, accuracy: 1e-6)
+            XCTAssertEqual(received(frame * 2 + 1), -Float(frame + 1) / 1024 * powf(10, -3 / 20), accuracy: 1e-6)
+        }
+        XCTAssertEqual(Double(audio.recordedFrameCount), 80, accuracy: 1)
+    }
+
+    func testMicrophoneIsWeakAndHasOneContact() {
+        audio.inputFrameProvider = { _ in SIMD2(0.75, 0.25) }
+        startReceiving([0x032, 0x130, 0x901])
+        run(milliseconds: 1)
+        XCTAssertEqual(received(10), 0.5 / 16, accuracy: 1e-6)
+        XCTAssertEqual(received(11), 0)
+    }
+
+    func testDigitalAndUnselectedInputsAreSilentButKeepRunning() {
+        audio.inputFrameProvider = { _ in SIMD2(0.5, 0.5) }
+        for registers in [[0x031, 0x130, 0x900, 0x211], [0x030, 0x130, 0x901], [0x0fd, 0x1fc, 0x901]] as [[UInt32]] {
+            let before = audio.recordedFrameCount
+            write(0x60000 + 40, 0x123456)
+            startReceiving(registers)
+            run(milliseconds: 2)
+            XCTAssertEqual(received(10), 0, "\(registers)")
+            XCTAssertEqual(Double(audio.recordedFrameCount - before), 96, accuracy: 2)
+        }
+    }
+
+    func testInputOverloadClipsInsteadOfWrapping() {
+        audio.inputFrameProvider = { _ in SIMD2(0.9, -0.9) }
+        startReceiving([0x001, 0x100, 0x901])
+        run(milliseconds: 1)
+        XCTAssertEqual(read(0x60000 + 40), 0x7f_ffff)
+        XCTAssertEqual(read(0x60000 + 44), 0x80_0000)
+    }
+
+    func testInputResamplerPassesWhatFitsAndStopsWhatWouldFold() {
+        func level(tone: Double, from input: Double, to output: Double) -> (level: Double, crossings: Int) {
+            var resampler = AudioInputResampler(), index = 0
+            let frames = (0..<Int(output)).map { _ in
+                resampler.frame(inputRate: input, outputRate: output) {
+                    index += 1
+                    return SIMD2(Float(sin(Double(index) / input * 2 * .pi * tone)), 0)
+                }.x
+            }.dropFirst(1000)
+            XCTAssertEqual(Double(index), input, accuracy: 2)
+            let power = frames.reduce(0.0) { $0 + Double($1 * $1) } / Double(frames.count)
+            return ((2 * power).squareRoot(), zip(frames, frames.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count)
+        }
+        for (input, output) in [(48000, 8000), (44100, 48000), (48000, 44100), (8000, 48000), (48000, 48000)] as [(Double, Double)] {
+            let passed = level(tone: 1000, from: input, to: output)
+            XCTAssertEqual(passed.level, 1, accuracy: 0.002)
+            XCTAssertEqual(Double(passed.crossings), 1000 * (1 - 1000 / output), accuracy: 2)
+        }
+        XCTAssertLessThan(level(tone: 7000, from: 48000, to: 8000).level, 0.0005)
+    }
+
+    func testInputBufferFillsFirstAndNeverLagsFarBehind() {
+        let buffer = AudioInputBuffer(reserve: 100)
+        XCTAssertEqual(buffer.next(), .zero)
+        buffer.append(count: 99) { SIMD2(Float($0 + 1), 0) }
+        XCTAssertEqual(buffer.next(), .zero)
+        buffer.append(count: 1) { _ in SIMD2(100, 0) }
+        XCTAssertEqual((0..<100).map { _ in buffer.next().x }, (1...100).map { Float($0) })
+        XCTAssertEqual(buffer.next(), .zero)
+        XCTAssertEqual(buffer.gapCount, 1)
+        buffer.append(count: 1000) { SIMD2(Float($0), 0) }
+        XCTAssertEqual(buffer.next().x, 900, "old frames are left out")
+        XCTAssertEqual(buffer.droppedFrameCount, 900)
     }
 
     func testSampleRateCodes() {

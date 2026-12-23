@@ -1,0 +1,123 @@
+// SoundInput.swift — what the guest hears at its microphone and line jacks:
+// a sound file, or the Mac's own audio input.
+
+import AVFoundation
+import CoreAudio
+import XIRI
+
+protocol SoundInput: AnyObject {
+    /// The next frame at the guest's sample rate, on the emulation thread.
+    func nextFrame(sampleRate: Double) -> SIMD2<Float>
+    var diagnosticSummary: String { get }
+}
+
+/// A sound file of any kind the Mac can read, over and over.
+final class SoundFileInput: SoundInput {
+    private let frames: [SIMD2<Float>], fileRate: Double, name: String
+    private var position = 0
+    private var resampler = AudioInputResampler()
+
+    init?(path: String) {
+        guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)), file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil, buffer.frameLength > 0, let channels = buffer.floatChannelData else { return nil }
+        let right = file.processingFormat.channelCount > 1 ? 1 : 0
+        frames = (0..<Int(buffer.frameLength)).map { SIMD2(channels[0][$0], channels[right][$0]) }
+        fileRate = file.processingFormat.sampleRate
+        name = path
+    }
+
+    func nextFrame(sampleRate: Double) -> SIMD2<Float> {
+        resampler.frame(inputRate: fileRate, outputRate: sampleRate) {
+            defer { position = position + 1 == frames.count ? 0 : position + 1 }
+            return frames[position]
+        }
+    }
+
+    var diagnosticSummary: String { "  input from \(name)\n" }
+}
+
+/// The Mac's default audio input, or the one whose name contains a text. macOS asks for permission the first time;
+/// until it is given, and without a device, the guest hears silence.
+final class MicrophoneInput: SoundInput {
+    private let engine = AVAudioEngine()
+    /// Not the main queue: without a window the emulation holds the main thread.
+    private let queue = DispatchQueue(label: "xiri.microphone")
+    private var buffer = AudioInputBuffer(reserve: 1), captureRate = 48000.0
+    private var resampler = AudioInputResampler()
+    private let stateLock = NSLock()
+    private var observer: NSObjectProtocol?
+    private let deviceName: String?
+
+    init(deviceName: String?) {
+        self.deviceName = deviceName
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            guard granted else {
+                Self.report("macOS does not allow the microphone; see System Settings > Privacy & Security > Microphone")
+                return
+            }
+            self?.queue.async { self?.start() }
+        }
+        // The engine stops when the input device changes.
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) {
+            [weak self] _ in self?.queue.async { self?.start() }
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    private static func report(_ text: String) { FileHandle.standardError.write("xiri: no audio input: \(text)\n".data(using: .utf8)!) }
+
+    /// The engine follows the default device unless its unit is given another.
+    private func selectDevice(named name: String) -> Bool {
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInMicrophone, .externalUnknown], mediaType: .audio,
+                                                       position: .unspecified).devices
+        guard let device = devices.first(where: { $0.localizedName.localizedCaseInsensitiveContains(name) }),
+              let unit = engine.inputNode.audioUnit else {
+            Self.report("no device named \(name); there are \(devices.map { $0.localizedName }.joined(separator: ", "))")
+            return false
+        }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var identifier = device.uniqueID as CFString, number = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafeMutablePointer(to: &identifier) {
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size), $0, &size, &number)
+        }
+        guard status == noErr, AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                                    &number, size) == noErr else {
+            Self.report("could not use \(device.localizedName)")
+            return false
+        }
+        return true
+    }
+
+    private func start() {
+        engine.inputNode.removeTap(onBus: 0)
+        if let deviceName, !selectDevice(named: deviceName) { return }
+        let format = engine.inputNode.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { Self.report("no device"); return }
+        // 60 ms, more than the device hands over at a time.
+        let buffer = AudioInputBuffer(reserve: Int(format.sampleRate * 0.06))
+        stateLock.lock(); (self.buffer, captureRate) = (buffer, format.sampleRate); stateLock.unlock()
+        engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { captured, _ in
+            guard let channels = captured.floatChannelData else { return }
+            let right = captured.format.channelCount > 1 ? 1 : 0
+            buffer.append(count: Int(captured.frameLength)) { SIMD2(channels[0][$0], channels[right][$0]) }
+        }
+        do { try engine.start() } catch { Self.report(error.localizedDescription) }
+    }
+
+    func nextFrame(sampleRate: Double) -> SIMD2<Float> {
+        stateLock.lock(); let (buffer, rate) = (self.buffer, captureRate); stateLock.unlock()
+        return resampler.frame(inputRate: rate, outputRate: sampleRate, next: buffer.next)
+    }
+
+    var diagnosticSummary: String {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return "  input from the host: \(buffer.receivedFrameCount) frames, \(buffer.gapCount) gaps, \(buffer.droppedFrameCount) dropped\n"
+    }
+}

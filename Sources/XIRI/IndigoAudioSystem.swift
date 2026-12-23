@@ -16,11 +16,22 @@
 //   0x18c/$FFE3  DSP memory address                 0x1a0, 0x1a4 host interrupts
 //   0x190/$FFE4  DMA control: 1 start, 2 to memory  $FFE8, $FFE9 DSP interrupts (IRQA)
 //   0x194/$FFE5  counter                            0x1b0/$FFEC MISCSR
-//   $FFFC, $FFFD left and right output level        0x1b4/$FFED DMA burst control
+//   $FFFC, $FFFD right and left output level        0x1b4/$FFED DMA burst control
 //
 // Model choices: the counter runs at the GIO bus clock; output is the level
-// registers' fraction of full scale; the inputs are silent; the digital
-// output's channel status and the digital input are not modelled.
+// registers' fraction of full scale; the digital output's channel status is
+// not modelled, and the digital input runs at 48 kHz without a signal.
+//
+// Analog input, as hdsp.lod uses converter registers 0 to 2: bit 0 or 1 of
+// register 0 connects the line or the microphone jack; bits 7...2 of registers
+// 0 and 1 attenuate the left and right channel, 1.5 dB a step (IRIX's audio(1)
+// manual page); bit 4 of register 2 takes the digital input instead. The
+// manual page says the attenuators reach silence and that the microphone jack
+// has only the left contact. A microphone is weak: hdsp.lod multiplies its
+// samples by 16 and copies the left ones to both channels. Model choices: the
+// last step is the silent one, the converter fills all 24 bits, and the host's
+// full scale is the guest's at the attenuation hdsp.lod starts with, 12 steps;
+// less attenuation amplifies.
 
 import Foundation
 
@@ -43,6 +54,9 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     /// A pair of samples in -1...1 as they leave the converter, with the rate
     /// they are played at. Called on the emulation thread.
     public var outputFrameHandler: ((_ left: Float, _ right: Float, _ sampleRate: Double) -> Void)?
+    /// What reaches the selected jack, -1...1, one frame for each call, at the
+    /// rate given. Silence without it. Called on the emulation thread.
+    public var inputFrameProvider: ((_ sampleRate: Double) -> SIMD2<Float>)?
     /// Runs the DSP and the sample clocks by the host's clock instead of the
     /// emulated processor's, so that sound keeps its pitch however fast the
     /// main processor is emulated.
@@ -83,7 +97,10 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     private var frameWords: (UInt32, UInt32) = (0, 0)
     private var writtenWordIsRight = false, slotIsRight = false
 
-    public private(set) var playedFrameCount: UInt64 = 0
+    // Input frame being sent, left word first after the clock starts.
+    private var inputFrame = SIMD2<Float>.zero, receivesRight = false
+
+    public private(set) var playedFrameCount: UInt64 = 0, recordedFrameCount: UInt64 = 0
     private(set) var completedTransferCount: UInt64 = 0
     private(set) var transferredWordCount: UInt64 = 0
 
@@ -305,8 +322,8 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         case 0xffeb: return interruptPolarity
         case 0xffec: return miscellaneousControl
         case 0xffed: return burstControl
-        case 0xfffc: return outputLevels.left
-        case 0xfffd: return outputLevels.right
+        case 0xfffc: return outputLevels.right
+        case 0xfffd: return outputLevels.left
         default: return 0
         }
     }
@@ -337,8 +354,8 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
             if rises { setProcessorInterrupt(Bit.processorSelfRequest) }
         case 0xffec: writeSharedRegister(0x1b0, value & ~1 | miscellaneousControl & 1)
         case 0xffed: writeSharedRegister(0x1b4, value)
-        case 0xfffc: outputLevels.left = value & 0xff
-        case 0xfffd: outputLevels.right = value & 0xff
+        case 0xfffc: outputLevels.right = value & 0xff
+        case 0xfffd: outputLevels.left = value & 0xff
         default: break
         }
     }
@@ -358,14 +375,53 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
 
     func parallelPortChanged(offset: Int, value: UInt32) {
         guard offset == MotorolaDSP56001.Peripheral.portBData, value & 0x6000 == 0x2000 else { return }
-        let register = Int((value >> 8) & 15)
+        let register = Int((value >> 8) & 15), previous = converterRegisters[register]
         converterRegisters[register] = value & 0xff
         switch register {
+        case 2 where (previous ^ value) & 0x10 != 0: startReceiving()
         // The sample clocks change at once.
-        case 9: processor.shortenRun(to: processor.clock); receivePeriod = Self.wordPeriod(rateCode: value); nextReceiveClock = Double(processor.clock) + receivePeriod
+        // A change of the running input clock keeps its place in the frame.
+        case 9: startReceiving(inNewFrame: previous & 1 == 0)
         case 10: processor.shortenRun(to: processor.clock); transmitPeriod = Self.wordPeriod(rateCode: value); nextTransmitClock = Double(processor.clock) + transmitPeriod
         default: break
         }
+    }
+
+    private var takesDigitalInput: Bool { converterRegisters[2] & 0x10 != 0 }
+    private var inputRateCode: UInt32 { takesDigitalInput ? 1 : converterRegisters[9] }
+
+    private func startReceiving(inNewFrame: Bool = true) {
+        processor.shortenRun(to: processor.clock)
+        receivePeriod = Self.wordPeriod(rateCode: inputRateCode)
+        nextReceiveClock = Double(processor.clock) + receivePeriod
+        if inNewFrame { receivesRight = false }
+    }
+
+    /// The gain of an attenuator register, 1 for the host's full scale at
+    /// twelve steps.
+    static func inputGain(attenuatorRegister value: UInt32) -> Float {
+        let steps = (value >> 2) & 63
+        return steps == 63 ? 0 : powf(10, 1.5 * (12 - Float(steps)) / 20)
+    }
+
+    private static let microphoneGainOfTheGuest: Float = 16
+
+    private func receiveWord() {
+        if !receivesRight {
+            recordedFrameCount += 1
+            inputFrame = .zero
+            if let inputFrameProvider, !takesDigitalInput {
+                let frame = inputFrameProvider(Self.sampleRate(rateCode: inputRateCode)), source = converterRegisters[0] & 3
+                var jack = SIMD2<Float>.zero
+                if source & 1 != 0 { jack += frame }
+                if source & 2 != 0 { jack.x += (frame.x + frame.y) / 2 / Self.microphoneGainOfTheGuest }
+                inputFrame = jack * SIMD2(Self.inputGain(attenuatorRegister: converterRegisters[0]),
+                                          Self.inputGain(attenuatorRegister: converterRegisters[1]))
+            }
+        }
+        let sample = max(-8_388_608, min(8_388_607, ((receivesRight ? inputFrame.y : inputFrame.x) * 8_388_608).rounded()))
+        receivesRight.toggle()
+        processor.receiveSerialWord(UInt32(bitPattern: Int32(sample)) & 0xff_ffff)
     }
 
     /// <sys/hdsp.h>: bits 6...4 divide by one to eight, bits 3...2 choose the
@@ -424,7 +480,7 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
             }
             if receivePeriod > 0, Double(now) >= nextReceiveClock {
                 nextReceiveClock += receivePeriod
-                processor.receiveSerialWord(0)
+                receiveWord()
             }
         }
         if let fault = processor.fault, !hasReportedFault {
@@ -452,9 +508,11 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
 
     // Board state for `--dump-state`.
     public var diagnosticSummary: String {
-        String(format: "audio: DSP %@ PC=%04x instructions=%llu\n  output %.0f Hz levels %02x/%02x frames %llu; DMA transfers %llu words %llu\n",
+        String(format: "audio: DSP %@ PC=%04x instructions=%llu\n  output %.0f Hz levels %02x/%02x frames %llu; DMA transfers %llu words %llu\n  input %@ %.0f Hz attenuators %02x/%02x frames %llu\n",
                processor.fault ?? (processor.isRunning ? "running" : "in reset"), processor.programCounter,
                processor.executedInstructionCount, Self.sampleRate(rateCode: converterRegisters[10]),
-               outputLevels.left, outputLevels.right, playedFrameCount, completedTransferCount, transferredWordCount)
+               outputLevels.left, outputLevels.right, playedFrameCount, completedTransferCount, transferredWordCount,
+               takesDigitalInput ? "digital" : ["none", "line", "microphone", "line and microphone"][Int(converterRegisters[0] & 3)],
+               Self.sampleRate(rateCode: inputRateCode), converterRegisters[0], converterRegisters[1], recordedFrameCount)
     }
 }

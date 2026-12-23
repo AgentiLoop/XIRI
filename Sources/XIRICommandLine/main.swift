@@ -30,12 +30,18 @@ usage: xiri [options]
                          mouse <dx> <dy> [lmr] | wait <millions> | type <text> | serial <text> |
                          shot <file.png> | trace on|off | faults on|off | commands | quit |
                          gr2log <file>|off (XS24: log command FIFO and HQ2 register accesses) |
-                         record <file.wav>|off (sound output)
+                         record <file.wav>|off (sound output),
+                         listen <sound file>|microphone|microphone:<name>|off
+                         (sound input),
+                         audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
                          the machine then runs no faster than a real 100 MHz Indigo
   --full-speed           with --window, run as fast as the host allows
   --no-sound             with --window, do not play the guest's sound on the Mac
+  --audio-input <sound file>|microphone|microphone:<name>  what the guest's
+                         microphone and line jacks hear: the file, repeated, or
+                         the Mac's default input or the one with that name
   --record-audio <file.wav>  save everything the audio system plays, 48 kHz stereo
   --no-network           leave the Ethernet cable unplugged. Otherwise the guest reaches the Internet through
                          this Mac: gateway 10.0.2.2 (the Mac itself), name server 10.0.2.3, guest 10.0.2.15
@@ -72,9 +78,11 @@ var graphicsCommandLog: FileHandle?
 var runsXS24Probe = false
 var audioRecorder: AudioFileRecorder?
 var playsSound = true
+var soundInputName: String?
 var hasNetwork = true
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
+var soundInput: SoundInput?
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
@@ -163,6 +171,7 @@ while !commandLineArguments.isEmpty {
         }
         networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
     case "--no-sound": playsSound = false
+    case "--audio-input": soundInputName = nextValue()
     case "--record-audio": startRecordingAudio(nextValue())
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
@@ -211,8 +220,24 @@ if hasNetwork {
 }
 if showsWindow && playsSound {
     soundOutput = SoundOutput()
-    machine.audioSystem.followsHostClock = soundOutput != nil
 }
+/// "microphone", "microphone:" and part of a device's name, "off" or the path
+/// of a sound file. Only the first two ever open a device of the Mac.
+func connectSoundInput(_ name: String) {
+    soundInput = nil
+    switch name {
+    case "off": break
+    case "microphone": soundInput = MicrophoneInput(deviceName: nil)
+    case _ where name.hasPrefix("microphone:"): soundInput = MicrophoneInput(deviceName: String(name.dropFirst(11)))
+    default:
+        soundInput = SoundFileInput(path: name)
+        if soundInput == nil { FileHandle.standardError.write("xiri: could not read the sound file \(name)\n".data(using: .utf8)!) }
+    }
+    // Devices of the host keep the host's time.
+    machine.audioSystem.followsHostClock = soundOutput != nil || soundInput is MicrophoneInput
+}
+connectSoundInput(soundInputName ?? "off")
+machine.audioSystem.inputFrameProvider = { sampleRate in soundInput?.nextFrame(sampleRate: sampleRate) ?? .zero }
 machine.audioSystem.outputFrameHandler = { left, right, sampleRate in
     soundOutput?.append(left: left, right: right, sampleRate: sampleRate)
     audioRecorder?.append(left: left, right: right, sampleRate: sampleRate)
@@ -426,6 +451,10 @@ func runControlCommands() {
             audioRecorder?.flush()
             audioRecorder = nil
             if argument != "off" { startRecordingAudio(argument) }
+        case "audio":
+            let summary = machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "") + (soundInput?.diagnosticSummary ?? "")
+            FileHandle.standardError.write(summary.data(using: .utf8)!)
+        case "listen": connectSoundInput(argument)
         case "quit":
             machine.requestStop(reason: "quit from the control file")
         default:
@@ -513,7 +542,7 @@ func runEmulationAndReport() {
             report += String(format: "  REX command %08x executed %d times\n", command, count)
         }
         report += machine.ethernetController.diagnosticSummary
-        report += machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "")
+        report += machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "") + (soundInput?.diagnosticSummary ?? "")
         if let graphics = machine.expressGraphics { report += graphics.diagnosticSummary }
         FileHandle.standardError.write(report.data(using: .utf8)!)
     }

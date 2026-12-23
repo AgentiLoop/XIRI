@@ -81,7 +81,21 @@ The Indigo's audio processor, a Motorola DSP56001, runs the guest's own DSP prog
 - **IRIX 5.3** reports `Iris Audio Processor: revision 10`, loads `/usr/etc/audio/hdsp.lod` and plays sound files. Recordings of 16 kHz and 44.1 kHz stereo files match the files, scaled by the output level.
 - An installation made without audio creates its `/dev/hdsp` files during the first start; sound works from the second one, or after `/usr/etc/audio/dsploader -a /usr/etc/audio/hdsp.lod`.
 
-Not modelled: microphone and line input (silent), digital input and output. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
+### Sound input
+
+`--audio-input` connects something to the Indigo's microphone and line jacks; without it they are silent, and the Mac's microphone is never opened.
+
+| Argument | What the guest hears |
+| --- | --- |
+| `song.wav` | a sound file of any kind macOS can read, repeated |
+| `microphone` | the Mac's default input; macOS asks for permission first |
+| `microphone:BlackHole` | the input whose name contains that text |
+
+`listen` in a control file changes it while running, and `audio` prints the state of the audio system. In IRIX, `apanel` chooses the jack and the input level, and `recordaiff`, `recordaifc` or Sound Editor record.
+
+The input goes through IRIX's own DSP program: line recordings at 8 to 48 kHz match the source at 80 dB or better, each channel in its place, and the microphone is mono as on the real machine. At the level IRIX starts with, the source's full scale is the recording's.
+
+Not modelled: digital input (silent) and output. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
 
 ## Network
 
