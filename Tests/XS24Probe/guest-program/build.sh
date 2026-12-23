@@ -14,7 +14,7 @@ if [[ -z $LLD ]]; then
 fi
 GL=(winopen RGBmode gconfig clear prefposition noborder foreground finish ortho cpack bgncurve endcurve nurbscurve bgnsurface
     endsurface nurbssurface setnurbsproperty lmdef lmbind lmcolor mmode loadmatrix bgntrim endtrim pwlcurve)
-LIBC=(exit sleep printf fflush)
+LIBC=(exit sleep printf fflush open ioctl atoi perror)
 cc=($CLANG --target=mips-linux-gnu -mips2 -mabi=32)
 stub() { print .text; for f in $@; do print ".globl $f\n.type $f,@function\n$f: nop"; done }
 stub $GL > $out/gl.s

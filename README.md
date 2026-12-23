@@ -95,7 +95,17 @@ The Indigo's audio processor, a Motorola DSP56001, runs the guest's own DSP prog
 
 The input goes through IRIX's own DSP program: line recordings at 8 to 48 kHz match the source at 80 dB or better, each channel in its place, and the microphone is mono as on the real machine. At the level IRIX starts with, the source's full scale is the recording's.
 
-Not modelled: digital input (silent) and output. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
+### Digital audio
+
+The Indigo's coaxial digital jacks carry samples bit for bit, with the rate in their channel status.
+
+- `--digital-input cd.wav` connects a sound file as a digital source. At 32, 44.1 or 48 kHz the guest gets its samples unchanged, up to 24 bits, at the file's own rate; other files are converted to 48 kHz.
+- `--digital-input loopback` runs a cable from the guest's digital output to its input.
+- `--digital-output out.wav` saves the digital output as 24-bit files. A change of rate starts `out-2.wav` and so on.
+
+The control commands are `digital-in` and `digital-out`. In IRIX, `apanel -source digital` selects the input. IRIX labels a recording with the rate set in `apanel`, not the one arriving, so give `recordaiff` the source's rate with `-r`. A source at 44.1 kHz also lowers the startup tune a little: the PROM clocks it from the digital receiver.
+
+Not modelled: validity and user bits. The behaviour was read from the programs that drive the hardware and has not been compared with a real Indigo.
 
 ## Network
 

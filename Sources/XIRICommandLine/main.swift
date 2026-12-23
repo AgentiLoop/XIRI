@@ -33,6 +33,8 @@ usage: xiri [options]
                          record <file.wav>|off (sound output),
                          listen <sound file>|microphone|microphone:<name>|off
                          (sound input),
+                         digital-in <sound file>|loopback|off,
+                         digital-out <file.wav>|off,
                          audio (print the state of the audio system)
   --video                use the graphics screen as console (ConsoleOut=video(), ConsoleIn=keyboard())
   --window               show the graphics screen in a window (keys go to the SGI keyboard);
@@ -42,6 +44,10 @@ usage: xiri [options]
   --audio-input <sound file>|microphone|microphone:<name>  what the guest's
                          microphone and line jacks hear: the file, repeated, or
                          the Mac's default input or the one with that name
+  --digital-input <sound file>|loopback  what is connected to the guest's digital
+                         audio input: the file, repeated, or its own output
+  --digital-output <file.wav>  save the digital audio output bit for bit, 24-bit
+                         stereo; a change of rate starts <file>-2.wav and so on
   --record-audio <file.wav>  save everything the audio system plays, 48 kHz stereo
   --no-network           leave the Ethernet cable unplugged. Otherwise the guest reaches the Internet through
                          this Mac: gateway 10.0.2.2 (the Mac itself), name server 10.0.2.3, guest 10.0.2.15
@@ -49,7 +55,7 @@ usage: xiri [options]
   --no-graphics          remove the Entry graphics board
   --xs24                 fit the experimental XS24 (GR2) board instead of Entry graphics; needs --prom.
                          PROM screens, the IRIX text console and the X server draw (1280x1024, 24-bit);
-                         IRIS GL and OpenGL programs draw in part (no textures, blending or depth).
+                         IRIS GL and OpenGL programs draw.
                          IRIX must be installed with the board fitted
   --software-render      with --xs24, draw on the CPU instead of with Metal
   --xs24-probe           trace of GR2 accesses without a window, stopping at the first unsupported one;
@@ -83,6 +89,8 @@ var hasNetwork = true
 var networkForwards = [UserModeNetwork.Forward]()
 var soundOutput: SoundOutput?
 var soundInput: SoundInput?
+var digitalAudioRecorder: DigitalAudioFileRecorder?
+var digitalInputName: String?, digitalOutputPath: String?
 var runsAtFullSpeed = false
 var scheduledKeyboardText: [(atInstruction: UInt64, text: String)] = []
 var scheduledScreenshots: [(atInstruction: UInt64, path: String)] = []
@@ -172,6 +180,8 @@ while !commandLineArguments.isEmpty {
         networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
     case "--no-sound": playsSound = false
     case "--audio-input": soundInputName = nextValue()
+    case "--digital-input": digitalInputName = nextValue()
+    case "--digital-output": digitalOutputPath = nextValue()
     case "--record-audio": startRecordingAudio(nextValue())
     case "--full-speed": runsAtFullSpeed = true
     case "--no-graphics": configuration.hasEntryGraphics = false
@@ -238,6 +248,27 @@ func connectSoundInput(_ name: String) {
 }
 connectSoundInput(soundInputName ?? "off")
 machine.audioSystem.inputFrameProvider = { sampleRate in soundInput?.nextFrame(sampleRate: sampleRate) ?? .zero }
+/// "loopback", "off" or the path of a sound file.
+func connectDigitalInput(_ name: String) {
+    let signal = ["off", "loopback"].contains(name) ? nil : digitalSignal(fromFile: name)
+    machine.audioSystem.digitalInput = signal
+    machine.audioSystem.loopsDigitalOutputBack = name == "loopback"
+    if signal == nil, !["off", "loopback"].contains(name) {
+        FileHandle.standardError.write("xiri: could not read the sound file \(name)\n".data(using: .utf8)!)
+    }
+}
+func connectDigitalOutput(_ path: String) {
+    digitalAudioRecorder?.flush()
+    digitalAudioRecorder = path == "off" ? nil : DigitalAudioFileRecorder(path: path)
+    if path != "off", digitalAudioRecorder == nil {
+        FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!)
+    }
+    machine.audioSystem.digitalOutputFrameHandler = digitalAudioRecorder.map { recorder in
+        { frame, sampleRate, _ in recorder.append(frame, sampleRate: sampleRate) }
+    }
+}
+if let digitalInputName { connectDigitalInput(digitalInputName) }
+if let digitalOutputPath { connectDigitalOutput(digitalOutputPath) }
 machine.audioSystem.outputFrameHandler = { left, right, sampleRate in
     soundOutput?.append(left: left, right: right, sampleRate: sampleRate)
     audioRecorder?.append(left: left, right: right, sampleRate: sampleRate)
@@ -449,11 +480,14 @@ func runControlCommands() {
             }
         case "record":
             audioRecorder?.flush()
+    digitalAudioRecorder?.flush()
             audioRecorder = nil
             if argument != "off" { startRecordingAudio(argument) }
         case "audio":
             let summary = machine.audioSystem.diagnosticSummary + (soundOutput?.diagnosticSummary ?? "") + (soundInput?.diagnosticSummary ?? "")
             FileHandle.standardError.write(summary.data(using: .utf8)!)
+        case "digital-in": connectDigitalInput(argument)
+        case "digital-out": connectDigitalOutput(argument)
         case "listen": connectSoundInput(argument)
         case "quit":
             machine.requestStop(reason: "quit from the control file")
@@ -517,6 +551,7 @@ func runEmulationAndReport() {
     }
     flushConsoleOutput()
     audioRecorder?.flush()
+    digitalAudioRecorder?.flush()
     if dumpsState {
         let processor = machine.processor
         let interrupts = machine.interruptController

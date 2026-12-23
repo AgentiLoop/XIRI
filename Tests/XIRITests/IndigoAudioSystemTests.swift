@@ -147,6 +147,117 @@ final class IndigoAudioSystemTests: XCTestCase {
         XCTAssertEqual(read(0x60000 + 44), 0x80_0000)
     }
 
+    // MARK: Digital jacks
+
+    func testDigitalInputArrivesBitForBitAtItsOwnRate() {
+        var count: Int32 = 0
+        audio.digitalInput = DigitalAudioSignal(sampleRate: 32000) { count += 1; return SIMD2(8_388_607 - count, -8_388_608 + count) }
+        startReceiving([0x211])
+        run(milliseconds: 4)
+        XCTAssertEqual(Double(audio.recordedFrameCount), 128, accuracy: 2)
+        for frame in 0..<100 as Range<UInt32> {
+            XCTAssertEqual(read(0x60000 + frame * 8), 0x7f_ffff - (frame + 1))
+            XCTAssertEqual(read(0x60004 + frame * 8), 0x80_0000 + frame + 1)
+        }
+    }
+
+    func testReceiverOnlyLocksToRatesItCanCarry() {
+        audio.digitalInput = DigitalAudioSignal(sampleRate: 16000) { SIMD2(1, 1) }
+        startReceiving([0x211])
+        run(milliseconds: 2)
+        XCTAssertEqual(Double(audio.recordedFrameCount), 96, accuracy: 2, "the receiver's own 48 kHz")
+        XCTAssertEqual(read(0x60000), 0)
+    }
+
+    /// Sends 24-bit words from shared memory words 0x100 and 0x101.
+    private func startSending(rateCode: UInt32) {
+        write(0x60400, 0x123456); write(0x60404, 0xfedcba)
+        start([0x08f4ac, 0x006000, 0x08f4ad, 0x003100, 0x08f4a4, 0x006a00 | rateCode, 0x08f4a4, 0x002a00 | rateCode, 0x08f4a4, 0x006a00 | rateCode,
+               0x5cf000, 0x008100, 0x5df000, 0x008101, // a1, b1
+               0x0aae86, 0x00e00e, 0x547000, 0x00ffef, 0x0aae86, 0x00e012, 0x557000, 0x00ffef, 0x0af080, 0x00e00e])
+    }
+
+    func testDigitalOutputIgnoresTheSpeakerLevelAndTakesItsClockFromTheInput() {
+        var frames = [SIMD2<Int32>](), rates = Set<Double>()
+        audio.digitalOutputFrameHandler = { frame, rate, _ in frames.append(frame); rates.insert(rate) }
+        startSending(rateCode: 0x0d)
+        run(milliseconds: 10)
+        XCTAssertEqual(rates, [48000])
+        XCTAssertEqual(frames.last, SIMD2(0x123456, Int32(bitPattern: 0xfffe_dcba)))
+        XCTAssertEqual(audio.outputLevels.left, 0)
+        audio.digitalInput = DigitalAudioSignal(sampleRate: 44100) { .zero }
+        frames.removeAll(); rates.removeAll()
+        run(milliseconds: 100)
+        XCTAssertEqual(rates, [44100]); XCTAssertEqual(Double(frames.count), 4410, accuracy: 3)
+    }
+
+    func testLoopedCableKeepsEveryFrameInOrder() {
+        // The program sends 1, 2, 3... and stores what comes in from $8200 on.
+        audio.loopsDigitalOutputBack = true
+        var program: [UInt32] = [0x08f4ac, 0x006000, 0x08f4ad, 0x003100, 0x60f400, 0x008200, 0x44f400, 0x000001, 0x200013]
+        for register: UInt32 in [0xa05, 0x210] { for strobe: UInt32 in [0x6000, 0x2000, 0x6000] { program += [0x08f4a4, strobe | register] } }
+        let send = 0xe000 + UInt32(program.count), receive = send + 5
+        program += [0x0aae86, receive, 0x200040, 0x547000, 0x00ffef,         // TDE: add x0,a; move a1,x:TX
+                    0x0aae87, send, 0x55f000, 0x00ffef, 0x5d5800, 0x0af080, send] // RDF: move x:RX,b1; move b1,y:(r0)+
+        start(program)
+        run(milliseconds: 40)
+        XCTAssertEqual(Double(audio.recordedFrameCount), 1764, accuracy: 3, "44.1 kHz")
+        let words = (0..<3400).map { read(0x60800 + $0 * 4) }
+        let first = try! XCTUnwrap(words.firstIndex { $0 != 0 })
+        XCTAssertLessThan(first, 40)
+        XCTAssertEqual(first % 2, 0, "the left word first")
+        XCTAssertEqual(words[first] % 2, 1)
+        XCTAssertEqual(Array(words[first...]), (0..<UInt32(words.count - first)).map { words[first] + $0 })
+    }
+
+    func testChannelStatusBlocksInBothDirections() {
+        var chips = DigitalAudioInterface()
+        func requests() -> UInt32 { ~chips.read(register: 8)! & 0xf }
+        XCTAssertEqual(requests(), 0)
+        // Received: a byte every eight frames, the block's start in place of the last.
+        chips.write(register: 7, value: 0x02)
+        chips.startReceiver()
+        for byte in 1...23 {
+            chips.receiveStatusByte(of: [4, 0, 0, 3])
+            XCTAssertEqual(requests(), 2)
+            XCTAssertFalse(chips.interruptsProcessor, "held back but seen")
+            XCTAssertEqual(chips.read(register: 3), [1: 4, 4: 3][byte] ?? 0)
+            chips.write(register: 8, value: 0x12)
+            XCTAssertEqual(requests(), 0)
+        }
+        chips.receiveStatusByte(of: [4, 0, 0, 3])
+        XCTAssertEqual(requests(), 1)
+        XCTAssertTrue(chips.interruptsProcessor)
+        chips.write(register: 8, value: 0x01)
+        XCTAssertEqual(requests(), 1, "only served with bit 4")
+        chips.write(register: 8, value: 0x11)
+        // Sent: what is written during a block goes out with the next.
+        chips.transmitFrame()
+        XCTAssertEqual(requests(), 0xc)
+        chips.write(register: 8, value: 0x1c)
+        chips.write(register: 12, value: 0)
+        for byte in [4, 0, 0, 2] as [UInt32] { chips.write(register: 11, value: byte) }
+        for _ in 1..<192 { chips.transmitFrame() }
+        XCTAssertEqual(chips.sentStatus, [0, 0, 0, 0])
+        XCTAssertEqual(requests(), 4)
+        chips.transmitFrame()
+        XCTAssertEqual(chips.sentStatus, [4, 0, 0, 2])
+    }
+
+    func testDigitalRecorderKeepsAllBitsAndStartsAFileForEachRate() throws {
+        let base = NSTemporaryDirectory() + "xiri-\(UUID().uuidString)"
+        defer { for name in [".wav", "-2.wav"] { try? FileManager.default.removeItem(atPath: base + name) } }
+        let recorder = try XCTUnwrap(DigitalAudioFileRecorder(path: base + ".wav"))
+        recorder.append(SIMD2(0x123456, -2), sampleRate: 48000)
+        recorder.append(SIMD2(1, 2), sampleRate: 44100)
+        recorder.flush()
+        let first = [UInt8](try Data(contentsOf: URL(fileURLWithPath: base + ".wav")))
+        XCTAssertEqual(Array(first[24..<28]), [0x80, 0xbb, 0, 0]); XCTAssertEqual(first[34], 24)
+        XCTAssertEqual(Array(first[40...]), [6, 0, 0, 0, 0x56, 0x34, 0x12, 0xfe, 0xff, 0xff])
+        let second = [UInt8](try Data(contentsOf: URL(fileURLWithPath: base + "-2.wav")))
+        XCTAssertEqual(Array(second[24..<28]), [0x44, 0xac, 0, 0]); XCTAssertEqual(second.count, 50)
+    }
+
     func testInputResamplerPassesWhatFitsAndStopsWhatWouldFold() {
         func level(tone: Double, from input: Double, to output: Double) -> (level: Double, crossings: Int) {
             var resampler = AudioInputResampler(), index = 0

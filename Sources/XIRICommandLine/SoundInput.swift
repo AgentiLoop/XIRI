@@ -13,7 +13,8 @@ protocol SoundInput: AnyObject {
 
 /// A sound file of any kind the Mac can read, over and over.
 final class SoundFileInput: SoundInput {
-    private let frames: [SIMD2<Float>], fileRate: Double, name: String
+    private let frames: [SIMD2<Float>], name: String
+    let fileRate: Double
     private var position = 0
     private var resampler = AudioInputResampler()
 
@@ -28,13 +29,30 @@ final class SoundFileInput: SoundInput {
     }
 
     func nextFrame(sampleRate: Double) -> SIMD2<Float> {
-        resampler.frame(inputRate: fileRate, outputRate: sampleRate) {
-            defer { position = position + 1 == frames.count ? 0 : position + 1 }
-            return frames[position]
-        }
+        resampler.frame(inputRate: fileRate, outputRate: sampleRate, next: nextFileFrame)
+    }
+
+    func nextFileFrame() -> SIMD2<Float> {
+        defer { position = position + 1 == frames.count ? 0 : position + 1 }
+        return frames[position]
     }
 
     var diagnosticSummary: String { "  input from \(name)\n" }
+}
+
+/// A sound file as a digital source, such as a CD player: at its own rate and
+/// bit for bit up to 24 bits when that is 32, 44.1 or 48 kHz, else converted
+/// to 48 kHz.
+func digitalSignal(fromFile path: String) -> DigitalAudioSignal? {
+    guard let input = SoundFileInput(path: path) else { return nil }
+    func exact(_ frame: SIMD2<Float>) -> SIMD2<Int32> {
+        func sample(_ value: Float) -> Int32 { Int32(max(-8_388_608, min(8_388_607, (value * 8_388_608).rounded()))) }
+        return SIMD2(sample(frame.x), sample(frame.y))
+    }
+    if [32000, 44100, 48000].contains(input.fileRate) {
+        return DigitalAudioSignal(sampleRate: input.fileRate) { exact(input.nextFileFrame()) }
+    }
+    return DigitalAudioSignal(sampleRate: 48000) { exact(input.nextFrame(sampleRate: 48000)) }
 }
 
 /// The Mac's default audio input, or the one whose name contains a text. macOS asks for permission the first time;

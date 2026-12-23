@@ -68,3 +68,54 @@ public final class AudioFileRecorder {
         return header
     }
 }
+
+/// The digital output as WAVE files, 24-bit stereo, every sample as sent. A
+/// file has one rate, so a change of rate starts another: name-2.wav...
+public final class DigitalAudioFileRecorder {
+    private let path: String
+    private var file: FileHandle?, sampleRate = 0, fileCount = 0
+    private var pending = Data(), dataByteCount = 0
+
+    /// nil when the first file cannot be written.
+    public init?(path: String) {
+        self.path = path
+        guard FileManager.default.createFile(atPath: path, contents: nil) else { return nil }
+    }
+
+    public func append(_ frame: SIMD2<Int32>, sampleRate: Double) {
+        let rate = Int(sampleRate.rounded())
+        if rate != self.sampleRate || file == nil { startFile(sampleRate: rate) }
+        for sample in [frame.x, frame.y] { for shift: Int32 in [0, 8, 16] { pending.append(UInt8(truncatingIfNeeded: sample >> shift)) } }
+        if pending.count >= 1 << 16 { flush() }
+    }
+
+    private func startFile(sampleRate: Int) {
+        flush()
+        self.sampleRate = sampleRate
+        fileCount += 1; dataByteCount = 0
+        let url = URL(fileURLWithPath: path)
+        let name = fileCount == 1 ? path : url.deletingPathExtension().path + "-\(fileCount)." + (url.pathExtension.isEmpty ? "wav" : url.pathExtension)
+        FileManager.default.createFile(atPath: name, contents: header())
+        file = FileHandle(forWritingAtPath: name)
+        file?.seekToEndOfFile()
+    }
+
+    public func flush() {
+        guard let file, !pending.isEmpty else { return }
+        file.write(pending)
+        dataByteCount += pending.count
+        pending.removeAll(keepingCapacity: true)
+        file.seek(toFileOffset: 0)
+        file.write(header())
+        file.seekToEndOfFile()
+    }
+
+    private func header() -> Data {
+        var header = Data()
+        func text(_ value: String) { header.append(contentsOf: value.utf8) }
+        func number(_ value: Int, _ byteCount: Int) { for byte in 0..<byteCount { header.append(UInt8(truncatingIfNeeded: value >> (8 * byte))) } }
+        text("RIFF"); number(36 + dataByteCount, 4); text("WAVEfmt "); number(16, 4); number(1, 2); number(2, 2)
+        number(sampleRate, 4); number(sampleRate * 6, 4); number(6, 2); number(24, 2); text("data"); number(dataByteCount, 4)
+        return header
+    }
+}

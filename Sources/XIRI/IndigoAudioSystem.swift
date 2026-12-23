@@ -19,8 +19,9 @@
 //   $FFFC, $FFFD right and left output level        0x1b4/$FFED DMA burst control
 //
 // Model choices: the counter runs at the GIO bus clock; output is the level
-// registers' fraction of full scale; the digital output's channel status is
-// not modelled, and the digital input runs at 48 kHz without a signal.
+// registers' fraction of full scale. The digital jacks are in
+// IndigoDigitalAudio.swift; the digital output carries the DSP's words as they
+// are, and the receiver's clock runs at 48 kHz without a signal.
 //
 // Analog input, as hdsp.lod uses converter registers 0 to 2: bit 0 or 1 of
 // register 0 connects the line or the microphone jack; bits 7...2 of registers
@@ -57,6 +58,16 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     /// What reaches the selected jack, -1...1, one frame for each call, at the
     /// rate given. Silence without it. Called on the emulation thread.
     public var inputFrameProvider: ((_ sampleRate: Double) -> SIMD2<Float>)?
+    /// What the digital output jack sends: 24-bit samples, the rate and the
+    /// first four channel status bytes. Called on the emulation thread.
+    public var digitalOutputFrameHandler: ((SIMD2<Int32>, _ sampleRate: Double, _ channelStatus: [UInt8]) -> Void)?
+    /// What is connected to the digital input jack.
+    public var digitalInput: DigitalAudioSignal? { didSet { digitalInputChanged() } }
+    /// A cable from the digital output jack to the input jack, in place of
+    /// `digitalInput`.
+    public var loopsDigitalOutputBack = false {
+        didSet { loopedSignal = nil; digitalInputChanged() }
+    }
     /// Runs the DSP and the sample clocks by the host's clock instead of the
     /// emulated processor's, so that sound keeps its pitch however fast the
     /// main processor is emulated.
@@ -76,6 +87,8 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     private(set) var outputLevels: (left: UInt32, right: UInt32) = (0, 0)
     /// The converter board's registers, written through port B.
     private(set) var converterRegisters = [UInt32](repeating: 0, count: 16)
+
+    private var digitalInterface = DigitalAudioInterface()
 
     private enum Bit {
         static let transferDone: UInt32 = 1, hostHandshakeWritten: UInt32 = 2, hostHandshakeRead: UInt32 = 4
@@ -98,7 +111,12 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     private var writtenWordIsRight = false, slotIsRight = false
 
     // Input frame being sent, left word first after the clock starts.
-    private var inputFrame = SIMD2<Float>.zero, receivesRight = false
+    private var inputFrame = SIMD2<Float>.zero, digitalFrame = SIMD2<Int32>.zero, receivesRight = false
+
+    // Digital input: the signal of the looped cable, and the clock of the
+    // channel status, which runs whichever input is recorded.
+    private var loopedSignal: DigitalAudioSignal?, loopedFrames = [SIMD2<Int32>](), loopIsFilling = true
+    private var nextStatusByteClock = 0.0, statusBytePeriod = 0.0, digitalInputRate = 48000.0
 
     public private(set) var playedFrameCount: UInt64 = 0, recordedFrameCount: UInt64 = 0
     private(set) var completedTransferCount: UInt64 = 0
@@ -196,6 +214,8 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         (player.transmitPeriod, player.nextTransmitClock) = (transmitPeriod, nextTransmitClock)
         (player.frameWords, player.writtenWordIsRight, player.slotIsRight) = (frameWords, writtenWordIsRight, slotIsRight)
         player.outputFrameHandler = outputFrameHandler
+        player.digitalOutputFrameHandler = digitalOutputFrameHandler
+        player.digitalInputRate = digitalInputRate
         tunePlayer = player
     }
 
@@ -208,6 +228,9 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         transmitPeriod = 0; receivePeriod = 0
         converterRegisters = [UInt32](repeating: 0, count: 16)
         outputLevels = (0, 0)
+        digitalInterface = DigitalAudioInterface()
+        statusBytePeriod = 0
+        loopedSignal = nil
         updateProcessorInterrupt()
     }
 
@@ -217,6 +240,7 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         frameWords = (0, 0)
         if tunePlayer == nil { hostClockStart = 0 }
         processor.startInNormalExpandedMode()
+        digitalInputChanged()
     }
 
     private func updateHostInterrupt() {
@@ -236,6 +260,8 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     private func updateProcessorInterrupt() {
         let asserted = processorInterruptStatus & processorInterruptMask != 0
         if processor.interruptRequestA != asserted { processor.interruptRequestA = asserted }
+        let digitalAsserted = digitalInterface.interruptsProcessor
+        if processor.interruptRequestB != digitalAsserted { processor.interruptRequestB = digitalAsserted }
     }
 
     private var counter: UInt32 {
@@ -365,12 +391,9 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     func readParallelPort(offset: Int) -> UInt32 {
         let latched = processor.peripheralValue(offset)
         guard offset == MotorolaDSP56001.Peripheral.portBData, latched & 0x6000 == 0x4000 else { return latched }
-        switch (latched >> 8) & 15 {
-        case 5: return latched & 0x7f00 | Self.converterRevision
-        // Register 8: requests of the digital audio chips, low while asserted;
-        // the program waits for two of them at its start. IRQB is never raised.
-        default: return latched & 0x7f00
-        }
+        let register = Int((latched >> 8) & 15)
+        let value = register == 5 ? Self.converterRevision : digitalInterface.read(register: register) ?? 0
+        return latched & 0x7f00 | value
     }
 
     func parallelPortChanged(offset: Int, value: UInt32) {
@@ -382,17 +405,77 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         // The sample clocks change at once.
         // A change of the running input clock keeps its place in the frame.
         case 9: startReceiving(inNewFrame: previous & 1 == 0)
-        case 10: processor.shortenRun(to: processor.clock); transmitPeriod = Self.wordPeriod(rateCode: value); nextTransmitClock = Double(processor.clock) + transmitPeriod
-        default: break
+        case 10: startTransmitting()
+        default:
+            digitalInterface.write(register: register, value: value & 0xff)
+            updateProcessorInterrupt()
         }
     }
 
+    // MARK: Digital jacks
+
+    private var digitalSignal: DigitalAudioSignal? { loopsDigitalOutputBack ? loopedSignal : digitalInput }
+
+    /// A receiver locks to 30 to 50 kHz (IRIX audio(1)); the rest is noise.
+    private static let lockedSampleRates = 29_500.0...50_500.0
+
+    private func digitalInputChanged() {
+        guard processor.isRunning else { return }
+        processor.shortenRun(to: processor.clock)
+        let signal = digitalSignal.flatMap { Self.lockedSampleRates.contains($0.sampleRate) ? $0 : nil }
+        digitalInterface.startReceiver()
+        statusBytePeriod = signal.map { Double(DigitalAudioInterface.framesPerStatusByte * Self.processorClockHertz) / $0.sampleRate } ?? 0
+        nextStatusByteClock = Double(processor.clock) + statusBytePeriod
+        let rate = signal?.sampleRate ?? 48000
+        guard rate != digitalInputRate else { return }
+        digitalInputRate = rate
+        // What takes its clock from the receiver changes with it.
+        if takesDigitalInput || Self.isDigital(rateCode: converterRegisters[9]) { startReceiving(inNewFrame: false) }
+        if Self.isDigital(rateCode: converterRegisters[10]) { startTransmitting() }
+    }
+
+    private static func isDigital(rateCode: UInt32) -> Bool { rateCode & 0x0c == 0x0c }
+
+    private func nextDigitalInputFrame() -> SIMD2<Int32> {
+        guard statusBytePeriod > 0, let signal = digitalSignal else { return .zero }
+        if !loopsDigitalOutputBack { return signal.nextFrame() }
+        if loopIsFilling { loopIsFilling = loopedFrames.count < 3 }
+        guard !loopIsFilling, !loopedFrames.isEmpty else { loopIsFilling = true; return .zero }
+        return loopedFrames.removeFirst()
+    }
+
+    private func transmitDigitalFrame(sampleRate: Double) {
+        func sample(_ word: UInt32) -> Int32 { Int32(bitPattern: word << 8) >> 8 }
+        let frame = SIMD2(sample(frameWords.0), sample(frameWords.1))
+        digitalInterface.transmitFrame()
+        updateProcessorInterrupt()
+        digitalOutputFrameHandler?(frame, sampleRate, digitalInterface.sentStatus)
+        guard loopsDigitalOutputBack else { return }
+        // An output clocked by the input it feeds keeps the last rate.
+        if loopedSignal == nil || (loopedSignal!.sampleRate != sampleRate && !Self.isDigital(rateCode: converterRegisters[10])) {
+            loopedFrames.removeAll(); loopIsFilling = true
+            loopedSignal = DigitalAudioSignal(sampleRate: sampleRate, channelStatus: digitalInterface.sentStatus) { .zero }
+            digitalInputChanged()
+        }
+        loopedSignal!.channelStatus = digitalInterface.sentStatus
+        loopedFrames.append(frame)
+        if loopedFrames.count > 8 { loopedFrames.removeFirst(loopedFrames.count - 3) }
+    }
+
+    // MARK: Converters
+
     private var takesDigitalInput: Bool { converterRegisters[2] & 0x10 != 0 }
-    private var inputRateCode: UInt32 { takesDigitalInput ? 1 : converterRegisters[9] }
+    private var inputRateCode: UInt32 { takesDigitalInput ? 0x0d : converterRegisters[9] }
+
+    private func startTransmitting() {
+        processor.shortenRun(to: processor.clock)
+        transmitPeriod = wordPeriod(rateCode: converterRegisters[10])
+        nextTransmitClock = Double(processor.clock) + transmitPeriod
+    }
 
     private func startReceiving(inNewFrame: Bool = true) {
         processor.shortenRun(to: processor.clock)
-        receivePeriod = Self.wordPeriod(rateCode: inputRateCode)
+        receivePeriod = wordPeriod(rateCode: inputRateCode)
         nextReceiveClock = Double(processor.clock) + receivePeriod
         if inNewFrame { receivesRight = false }
     }
@@ -407,11 +490,18 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     private static let microphoneGainOfTheGuest: Float = 16
 
     private func receiveWord() {
+        if takesDigitalInput {
+            if !receivesRight { recordedFrameCount += 1; digitalFrame = nextDigitalInputFrame() }
+            let sample = receivesRight ? digitalFrame.y : digitalFrame.x
+            receivesRight.toggle()
+            processor.receiveSerialWord(UInt32(bitPattern: sample) & 0xff_ffff)
+            return
+        }
         if !receivesRight {
             recordedFrameCount += 1
             inputFrame = .zero
-            if let inputFrameProvider, !takesDigitalInput {
-                let frame = inputFrameProvider(Self.sampleRate(rateCode: inputRateCode)), source = converterRegisters[0] & 3
+            if let inputFrameProvider {
+                let frame = inputFrameProvider(sampleRate(rateCode: inputRateCode)), source = converterRegisters[0] & 3
                 var jack = SIMD2<Float>.zero
                 if source & 1 != 0 { jack += frame }
                 if source & 2 != 0 { jack.x += (frame.x + frame.y) / 2 / Self.microphoneGainOfTheGuest }
@@ -425,17 +515,19 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
     }
 
     /// <sys/hdsp.h>: bits 6...4 divide by one to eight, bits 3...2 choose the
-    /// base (48 kHz, 44.1 kHz, or the digital input's clock, which runs at
-    /// 48 kHz without a signal), bit 1 scales by 2/3. Bit 0 lets it run.
-    static func sampleRate(rateCode: UInt32) -> Double {
+    /// base (48 kHz, 44.1 kHz, or the digital input's clock), bit 1 scales by
+    /// 2/3. Bit 0 lets it run.
+    static func sampleRate(rateCode: UInt32, digitalInputRate: Double = 48000) -> Double {
         guard rateCode & 1 != 0 else { return 0 }
-        let base = (rateCode >> 2) & 3 == 1 ? 44100.0 : 48000.0
+        let base = isDigital(rateCode: rateCode) ? digitalInputRate : (rateCode >> 2) & 3 == 1 ? 44100.0 : 48000.0
         return base * (rateCode & 2 != 0 ? 2.0 / 3 : 1) / Double((rateCode >> 4) & 7 + 1)
     }
 
-    private static func wordPeriod(rateCode: UInt32) -> Double {
+    private func sampleRate(rateCode: UInt32) -> Double { Self.sampleRate(rateCode: rateCode, digitalInputRate: digitalInputRate) }
+
+    private func wordPeriod(rateCode: UInt32) -> Double {
         let rate = sampleRate(rateCode: rateCode)
-        return rate == 0 ? 0 : Double(processorClockHertz) / (2 * rate)
+        return rate == 0 ? 0 : Double(Self.processorClockHertz) / (2 * rate)
     }
 
     // MARK: Running
@@ -471,6 +563,7 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
             if let end = transferEndClock { next = min(next, end) }
             if transmitPeriod > 0 { next = min(next, UInt64(nextTransmitClock.rounded(.up))) }
             if receivePeriod > 0 { next = min(next, UInt64(nextReceiveClock.rounded(.up))) }
+            if statusBytePeriod > 0 { next = min(next, UInt64(nextStatusByteClock.rounded(.up))) }
             if next > processor.clock { processor.run(clocks: Int(next - processor.clock)) }
             let now = processor.clock
             if let end = transferEndClock, now >= end { finishTransfer() }
@@ -481,6 +574,11 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
             if receivePeriod > 0, Double(now) >= nextReceiveClock {
                 nextReceiveClock += receivePeriod
                 receiveWord()
+            }
+            if statusBytePeriod > 0, Double(now) >= nextStatusByteClock, let signal = digitalSignal {
+                nextStatusByteClock += statusBytePeriod
+                digitalInterface.receiveStatusByte(of: signal.channelStatus)
+                updateProcessorInterrupt()
             }
         }
         if let fault = processor.fault, !hasReportedFault {
@@ -498,21 +596,25 @@ public final class IndigoAudioSystem: TimedDevice, MotorolaDSP56001.Board {
         slotIsRight.toggle()
         guard !slotIsRight else { return }
         playedFrameCount += 1
-        guard let outputFrameHandler, tunePlayer == nil else { return }
+        guard tunePlayer == nil else { return }
+        let sampleRate = sampleRate(rateCode: converterRegisters[10])
+        transmitDigitalFrame(sampleRate: sampleRate)
+        guard let outputFrameHandler else { return }
         func sample(_ word: UInt32, _ level: UInt32) -> Float {
             Float(Int32(bitPattern: word << 8) >> 8) / 8_388_608 * Float(level) / 255
         }
-        outputFrameHandler(sample(frameWords.0, outputLevels.left), sample(frameWords.1, outputLevels.right),
-                           Double(Self.processorClockHertz) / (2 * transmitPeriod))
+        outputFrameHandler(sample(frameWords.0, outputLevels.left), sample(frameWords.1, outputLevels.right), sampleRate)
     }
 
     // Board state for `--dump-state`.
     public var diagnosticSummary: String {
-        String(format: "audio: DSP %@ PC=%04x instructions=%llu\n  output %.0f Hz levels %02x/%02x frames %llu; DMA transfers %llu words %llu\n  input %@ %.0f Hz attenuators %02x/%02x frames %llu\n",
+        String(format: "audio: DSP %@ PC=%04x instructions=%llu\n  output %.0f Hz levels %02x/%02x frames %llu; DMA transfers %llu words %llu\n  input %@ %.0f Hz attenuators %02x/%02x frames %llu\n  digital output status %@, digital input %@\n",
                processor.fault ?? (processor.isRunning ? "running" : "in reset"), processor.programCounter,
-               processor.executedInstructionCount, Self.sampleRate(rateCode: converterRegisters[10]),
+               processor.executedInstructionCount, sampleRate(rateCode: converterRegisters[10]),
                outputLevels.left, outputLevels.right, playedFrameCount, completedTransferCount, transferredWordCount,
                takesDigitalInput ? "digital" : ["none", "line", "microphone", "line and microphone"][Int(converterRegisters[0] & 3)],
-               Self.sampleRate(rateCode: inputRateCode), converterRegisters[0], converterRegisters[1], recordedFrameCount)
+               sampleRate(rateCode: inputRateCode), converterRegisters[0], converterRegisters[1], recordedFrameCount,
+               digitalInterface.sentStatus.map { String(format: "%02x", $0) }.joined(separator: " "),
+               statusBytePeriod == 0 ? "without a signal" : String(format: "%.0f Hz", digitalInputRate))
     }
 }
