@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- The workstation of site/public/index.html on the rounded square of the macOS icon grid. -->
+<defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6a4fc0"/><stop offset="1" stop-color="#1c1240"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
+<g transform="translate(152 206) scale(1.5)">
+<ellipse cx="243" cy="373" rx="212" ry="17" fill="#0b0820" opacity=".6"/>
+<path d="M345 85h78l24 25v244l-24 17h-78z" fill="#70608e"/><path d="M345 85l23 24v262h-23z" fill="#b9a3d8"/><path d="M368 109h79v245l-24 17h-55z" fill="#5d4c7a"/>
+<path d="M381 145h51v9h-51zm0 20h51v9h-51zm0 20h51v9h-51z" fill="#211b30"/><circle cx="393" cy="323" r="7" fill="#a4f0c5"/>
+<rect x="22" y="54" width="302" height="244" rx="24" fill="#a496b8"/><rect x="38" y="70" width="270" height="204" rx="12" fill="#201b2e"/><rect x="51" y="83" width="244" height="176" rx="5" fill="#171329"/>
+<path d="M93 195v-57l57 31v58z" fill="#9675ce"/><path d="M93 138l55-32 57 31-55 32z" fill="#cab5ee"/><path d="M150 169l55-32v57l-55 33z" fill="#6849a1"/>
+<path d="M205 224l38-87 38 87q-38 23-76 0" fill="#a4f0c5"/><circle cx="283" cy="285" r="4" fill="#a4f0c5"/>
+<path d="M146 298h55l10 35h-75z" fill="#7a6d8a"/><rect x="113" y="330" width="119" height="13" rx="6" fill="#a99bbb"/>
+<path d="M48 346h242l26 28H27z" fill="#8b7d99"/><path d="M59 354h220M52 362h237" stroke="#4d4056" stroke-width="3"/>
+</g>
+</svg>

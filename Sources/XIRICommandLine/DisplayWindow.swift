@@ -108,7 +108,7 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
         isMouseCaptured = true
         mouseRemainder = .zero
         NSCursor.hide()
-        window?.title = "XIRI — SGI Indigo (IP20) — Escape releases mouse"
+        window?.title = "\(machineTitle) — Escape releases mouse"
     }
 
     @objc func releaseMouseCapture() {
@@ -118,7 +118,7 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
         CGAssociateMouseAndMouseCursorPosition(1)
         NSCursor.unhide()
         isMouseCaptured = false
-        window?.title = "XIRI — SGI Indigo (IP20) — Click to capture mouse"
+        window?.title = "\(machineTitle) — Click to capture mouse"
     }
 
     override func updateTrackingAreas() {
@@ -251,7 +251,10 @@ final class IndigoScreenView: NSView, NSMenuItemValidation {
     }
 }
 
-final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValidation {
+/// How the machine's window is called.
+private var machineTitle: String { appMachine?.settings.name ?? "XIRI — SGI Indigo (IP20)" }
+
+final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuItemValidation {
     let window: NSWindow
     let screenView: IndigoScreenView
     var refreshTimer: Timer?
@@ -261,7 +264,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
         window = NSWindow(contentRect: screenView.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
-        window.title = "XIRI — SGI Indigo (IP20) — Click to capture mouse"
+        window.title = "\(machineTitle) — Click to capture mouse"
         window.contentView = screenView
         window.contentAspectRatio = screenView.frame.size
         window.delegate = self
@@ -286,6 +289,11 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
     /// Few key equivalents: the keyboard belongs to the guest.
     private func installMenus() {
         let applicationMenu = NSMenu()
+        if appMachine != nil {
+            for item in MachineLibraryWindow.applicationItems() { applicationMenu.addItem(item) }
+            applicationMenu.insertItem(withTitle: "Open Another Machine…", action: #selector(openLibrary), keyEquivalent: "", at: 2).target = self
+            applicationMenu.insertItem(.separator(), at: 3)
+        }
         applicationMenu.addItem(withTitle: "Quit XIRI", action: #selector(quit), keyEquivalent: "q").target = self
         let machineMenu = NSMenu(title: "Machine")
         for (title, action) in [("Save State…", #selector(chooseSave)), ("Restore State…", #selector(chooseRestore)), ("Save State and Quit…", #selector(chooseSaveAndQuit))] {
@@ -324,7 +332,99 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSMenuItemValid
         return item.action != #selector(chooseDisc) || drive != nil
     }
 
-    @objc private func quit() { screenView.machine.requestStop(reason: "quit from the menu") }
+    @objc private func openLibrary() {
+        screenView.releaseMouseCapture()
+        MachineLibraryWindow.open()
+    }
+
+    // MARK: Ending
+
+    /// Set once the machine is to stop, or has.
+    private var isEnding = false
+    /// Whether the app shows its library when the machine has stopped.
+    private var returnsToLibrary = false
+    /// The Mac waits for an answer: it logs out, or Quit was chosen in the Dock.
+    private var owesReply = false
+
+    @objc private func quit() { end(reason: "quit from the menu", returnsToLibrary: false) }
+
+    /// From the command line the machine stops at once. The app offers to save it.
+    private func end(reason: String, returnsToLibrary: Bool) {
+        guard !isEnding else { return }
+        func stop() {
+            isEnding = true
+            self.returnsToLibrary = returnsToLibrary
+            screenView.machine.requestStop(reason: reason)
+        }
+        guard let appMachine else { return stop() }
+        screenView.releaseMouseCapture()
+        // Asked already, or some other question is open.
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save “\(appMachine.settings.name)” as it is now?"
+        alert.informativeText = "It then goes on from here next time. Turning it off is like pulling the plug: do that only after shutting IRIX down."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Turn Off").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            switch response {
+            case .alertFirstButtonReturn:
+                EmulationThread.perform {
+                    let problem = saveMachine(to: appMachine.savedStatePath)
+                    DispatchQueue.main.async {
+                        if let problem { self?.refuse(); self?.tell("The machine could not be saved.", problem) } else { stop() }
+                    }
+                }
+            case .alertThirdButtonReturn: stop()
+            default: self?.refuse()
+            }
+        }
+    }
+
+    private func refuse() {
+        if owesReply { NSApplication.shared.reply(toApplicationShouldTerminate: false) }
+        owesReply = false
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard appMachine != nil, !isEnding else { return true }
+        end(reason: "display window closed", returnsToLibrary: true)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if hasStopped { return .terminateNow }
+        guard window.attachedSheet == nil || isEnding else { return .terminateCancel }
+        owesReply = true
+        end(reason: "quit", returnsToLibrary: false)
+        return .terminateLater
+    }
+
+    private var hasStopped = false
+
+    /// On the main thread, after the last instruction.
+    func machineHasStopped() {
+        hasStopped = true
+        if let appMachine {
+            _ = ScreenshotWriter.writePortableNetworkGraphic(screenView.machine.screenImageSource, to: appMachine.picturePath)
+            if !isEnding {
+                screenView.releaseMouseCapture()
+                let alert = NSAlert()
+                alert.messageText = "“\(appMachine.settings.name)” has stopped."
+                alert.informativeText = screenView.machine.stopReason ?? ""
+                alert.runModal()
+                returnsToLibrary = true
+            }
+            if returnsToLibrary { MachineLibraryWindow.open() }
+        }
+        if owesReply { NSApplication.shared.reply(toApplicationShouldTerminate: true) } else { NSApplication.shared.terminate(nil) }
+    }
+
+    /// What the restore before the first frame has to say.
+    func tellRestoreNotes() {
+        guard appMachine != nil, !restoreNotes.isEmpty else { return }
+        tell("The hard disk had changed since the machine was saved.", restoreNotes.joined(separator: "\n"))
+    }
 
     // MARK: Printing
 
@@ -460,10 +560,12 @@ enum DisplayWindowApplication {
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
         let controller = DisplayWindowController(machine: machine)
+        application.delegate = controller
+        controller.tellRestoreNotes()
         application.activate(ignoringOtherApps: true)
         let emulationThread = Thread {
             emulationLoop()
-            DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+            DispatchQueue.main.async { controller.machineHasStopped() }
         }
         emulationThread.stackSize = 8 << 20
         emulationThread.start()

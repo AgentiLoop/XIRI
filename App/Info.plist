@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>XIRI</string>
+	<key>CFBundleExecutable</key>
+	<string>xiri</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.agentiloop.XIRI</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>XIRI</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>The Indigo reads the PROM, disk and disc images you choose, and writes to its hard disk.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>The Indigo reads the PROM, disk and disc images you choose, writes to its hard disk, and leaves its prints here.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>The Indigo reads the PROM, disk and disc images you choose, and writes to its hard disk.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The Indigo's connections to computers on your local network go through XIRI.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The Indigo's microphone jack hears your microphone, if you turn that on for a machine.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>The Indigo reads the PROM, disk and disc images you choose, and writes to its hard disk.</string>
+</dict>
+</plist>

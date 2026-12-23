@@ -1,7 +1,7 @@
 // main.swift — xiri command line: runs an emulated SGI Indigo (IP20) with
 // serial port 1 connected to this terminal.
 
-import Foundation
+import AppKit
 import XIRI
 
 let usageText = """
@@ -103,6 +103,29 @@ func startRecordingAudio(_ path: String) {
     if audioRecorder == nil { FileHandle.standardError.write("xiri: could not write \(path)\n".data(using: .utf8)!) }
 }
 
+var commandLineArguments = Array(CommandLine.arguments.dropFirst())
+/// The app, opened from the Finder, shows its library of machines first.
+var appMachine: LibraryMachine?
+if commandLineArguments.isEmpty, Bundle.main.bundleURL.pathExtension == "app" {
+    let choice = MachineLibraryWindow.chooseMachine()
+    appMachine = choice.machine
+    commandLineArguments = choice.machine.settings.arguments(nonvolatileMemoryPath: choice.machine.nonvolatileMemoryPath,
+                                                             savedState: choice.goesOn ? choice.machine.savedStatePath : nil)
+}
+
+/// Nothing can start like this. The app goes back to its library.
+func fail(_ text: String, code: Int32) -> Never {
+    FileHandle.standardError.write("xiri: \(text)\n".data(using: .utf8)!)
+    if let appMachine {
+        let alert = NSAlert()
+        alert.messageText = "“\(appMachine.settings.name)” could not start."
+        alert.informativeText = text
+        alert.runModal()
+        MachineLibraryWindow.open()
+    }
+    exit(code)
+}
+
 var configuration = IndigoMachine.Configuration()
 var instructionLimit: UInt64 = .max
 var scriptedInput: String?
@@ -149,12 +172,11 @@ var savedMachine: SavedMachine?
 let hardwareOptions: Set = ["--kernel", "--prom", "--nvram", "--disk", "--cdrom", "--scsi", "--memory", "--arg", "--env", "--video", "--no-graphics",
                             "--xs24", "--xs24z", "--xs24-probe", "--diskless", "--diskless-changes"]
 var usedOptions = Set<String>()
-var commandLineArguments = Array(CommandLine.arguments.dropFirst())
 while !commandLineArguments.isEmpty {
     let option = commandLineArguments.removeFirst()
     usedOptions.insert(option)
     func nextValue() -> String {
-        guard !commandLineArguments.isEmpty else { FileHandle.standardError.write("xiri: \(option) needs a value\n".data(using: .utf8)!); exit(2) }
+        guard !commandLineArguments.isEmpty else { fail("\(option) needs a value", code: 2) }
         return commandLineArguments.removeFirst()
     }
     switch option {
@@ -166,13 +188,13 @@ while !commandLineArguments.isEmpty {
     case "--scsi":
         let fields = nextValue().split(separator: ":").map(String.init)
         guard fields.count >= 2, let identifier = Int(fields[0]), (0...7).contains(identifier) else {
-            FileHandle.standardError.write("xiri: --scsi expects <id>:<file>[:cdrom]\n".data(using: .utf8)!); exit(2)
+            fail("--scsi expects <id>:<file>[:cdrom]", code: 2)
         }
         let isCompactDisc = fields.count > 2 && fields[2] == "cdrom"
         configuration.scsiDevices.append((identifier, isCompactDisc ? discPath(fields[1]) : fields[1], isCompactDisc ? .compactDiscReader : .hardDisk))
     case "--resume":
         do { savedMachine = try SavedMachine(folder: nextValue()) } catch {
-            FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!); exit(1)
+            fail("\(error)", code: 1)
         }
     case "--trace-scsi": configuration.tracesSCSI = true
     case "--memory": configuration.mainMemorySizeInMegabytes = UInt32(nextValue()) ?? 64
@@ -186,7 +208,7 @@ while !commandLineArguments.isEmpty {
     case "--input": scriptedInput = nextValue().replacingOccurrences(of: "\\n", with: "\r")
     case "--when":
         let rule = nextValue()
-        guard let separator = rule.firstIndex(of: "=") else { FileHandle.standardError.write("xiri: --when expects trigger=text\n".data(using: .utf8)!); exit(2) }
+        guard let separator = rule.firstIndex(of: "=") else { fail("--when expects trigger=text", code: 2) }
         triggeredInputs.append((String(rule[..<separator]), String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
         if scriptedInput == nil { scriptedInput = "" }
     case "--dump-state": dumpsState = true
@@ -195,19 +217,19 @@ while !commandLineArguments.isEmpty {
     case "--dump-memory":
         let fields = nextValue().split(separator: ":", maxSplits: 2).map(String.init)
         guard fields.count == 3, let address = UInt32(fields[0].replacingOccurrences(of: "0x", with: ""), radix: 16), let length = Int(fields[1]) else {
-            FileHandle.standardError.write("xiri: --dump-memory expects <hex address>:<bytes>:<file>\n".data(using: .utf8)!); exit(2)
+            fail("--dump-memory expects <hex address>:<bytes>:<file>", code: 2)
         }
         memoryDumpRequests.append((address, length, fields[2]))
     case "--keyboard-at":
         let rule = nextValue()
         guard let separator = rule.firstIndex(of: "="), let millions = UInt64(rule[..<separator]) else {
-            FileHandle.standardError.write("xiri: --keyboard-at expects <millions>=<text>\n".data(using: .utf8)!); exit(2)
+            fail("--keyboard-at expects <millions>=<text>", code: 2)
         }
         scheduledKeyboardText.append((millions * 1_000_000, String(rule[rule.index(after: separator)...]).replacingOccurrences(of: "\\n", with: "\r")))
     case "--screenshot-at":
         let rule = nextValue()
         guard let separator = rule.firstIndex(of: "="), let millions = UInt64(rule[..<separator]) else {
-            FileHandle.standardError.write("xiri: --screenshot-at expects <millions>=<file.png>\n".data(using: .utf8)!); exit(2)
+            fail("--screenshot-at expects <millions>=<file.png>", code: 2)
         }
         scheduledScreenshots.append((millions * 1_000_000, String(rule[rule.index(after: separator)...])))
     case "--mouse-at":
@@ -215,7 +237,7 @@ while !commandLineArguments.isEmpty {
         let fields = rule.split(separator: "=", maxSplits: 1).map(String.init)
         let values = fields.count == 2 ? fields[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init) : []
         guard values.count >= 2, let millions = UInt64(fields[0]), let deltaX = Int(values[0]), let deltaY = Int(values[1]) else {
-            FileHandle.standardError.write("xiri: --mouse-at expects <millions>=<dx>,<dy>[,<buttons>]\n".data(using: .utf8)!); exit(2)
+            fail("--mouse-at expects <millions>=<dx>,<dy>[,<buttons>]", code: 2)
         }
         scheduledMouseMovements.append((millions * 1_000_000, deltaX, deltaY, values.count > 2 ? values[2] : ""))
     case "--control": controlFilePath = nextValue()
@@ -235,7 +257,7 @@ while !commandLineArguments.isEmpty {
     case "--forward":
         let ports = nextValue().split(separator: ":").map { UInt16($0) }
         guard ports.count == 2, let hostPort = ports[0], let guestPort = ports[1] else {
-            FileHandle.standardError.write("xiri: --forward expects <port>:<guest port>\n".data(using: .utf8)!); exit(2)
+            fail("--forward expects <port>:<guest port>", code: 2)
         }
         networkForwards.append(.init(hostPort: hostPort, guestPort: guestPort))
     case "--printer": printerName = nextValue()
@@ -255,14 +277,12 @@ while !commandLineArguments.isEmpty {
     case "--trace-firmware": configuration.tracesFirmwareCalls = true
     case "-h", "--help": print(usageText); exit(0)
     default:
-        FileHandle.standardError.write("xiri: unknown option \(option)\n\(usageText)\n".data(using: .utf8)!)
-        exit(2)
+        fail("unknown option \(option)\n\(usageText)", code: 2)
     }
 }
 if let savedMachine {
     if let option = usedOptions.intersection(hardwareOptions).sorted().first {
-        FileHandle.standardError.write("xiri: \(option) does not go with --resume: the saved machine brings its own hardware\n".data(using: .utf8)!)
-        exit(2)
+        fail("\(option) does not go with --resume: the saved machine brings its own hardware", code: 2)
     }
     do {
         var saved = try savedMachine.makeConfiguration()
@@ -272,7 +292,7 @@ if let savedMachine {
         saved.tracesFirmwareCalls = configuration.tracesFirmwareCalls
         configuration = saved
     } catch {
-        FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!); exit(1)
+        fail("\(error)", code: 1)
     }
     hasNetwork = hasNetwork && savedMachine.host.hasNetwork
     if sharedFolder == nil, hasNetwork { (sharedFolder, sharesReadOnly) = (savedMachine.host.sharedFolder, savedMachine.host.sharesReadOnly) }
@@ -282,19 +302,16 @@ if let savedMachine {
 }
 if configuration.usesExperimentalXS24 && !runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil, configuration.hasEntryGraphics else {
-        FileHandle.standardError.write("xiri: --xs24 requires --prom and cannot use --kernel or --no-graphics\n".data(using: .utf8)!)
-        exit(2)
+        fail("--xs24 requires --prom and cannot use --kernel or --no-graphics", code: 2)
     }
 }
 if showsWindow && !configuration.hasEntryGraphics {
-    FileHandle.standardError.write("xiri: --window needs a graphics board and cannot be used with --no-graphics\n".data(using: .utf8)!)
-    exit(2)
+    fail("--window needs a graphics board and cannot be used with --no-graphics", code: 2)
 }
 if runsXS24Probe {
     guard configuration.bootPROMImagePath != nil, configuration.kernelImagePath == nil,
           configuration.hasEntryGraphics, !showsWindow, controlFilePath == nil else {
-        FileHandle.standardError.write("xiri: --xs24-probe requires --prom and cannot use --kernel, --no-graphics, --window or --control\n".data(using: .utf8)!)
-        exit(2)
+        fail("--xs24-probe requires --prom and cannot use --kernel, --no-graphics, --window or --control", code: 2)
     }
     if instructionLimit == .max { instructionLimit = 100_000_000 }
     FileHandle.standardError.write("xiri: GR2 access probe; stops at the first unsupported access\n".data(using: .utf8)!)
@@ -305,8 +322,7 @@ var disklessTree: DisklessFileTree?
 if let disklessImagePath {
     let changesPath = disklessChangesPath ?? disklessImagePath + ".changes"
     guard hasNetwork, configuration.bootPROMImagePath != nil else {
-        FileHandle.standardError.write("xiri: --diskless needs --prom and the network\n".data(using: .utf8)!)
-        exit(2)
+        fail("--diskless needs --prom and the network", code: 2)
     }
     do {
         let tree = try DisklessFileTree(imagePath: disklessImagePath, changesFolder: changesPath)
@@ -316,8 +332,7 @@ if let disklessImagePath {
         if sharedFolder != nil { try tree.mountSharedFolder() }
         disklessTree = tree
     } catch {
-        FileHandle.standardError.write("xiri: --diskless: \(error)\n".data(using: .utf8)!)
-        exit(1)
+        fail("--diskless: \(error)", code: 1)
     }
     if let path = configuration.nonvolatileMemoryImagePath {
         if !DisklessFileTree.startsDiskless(nonvolatileMemory: [UInt8](FileManager.default.contents(atPath: path) ?? Data())) {
@@ -338,20 +353,17 @@ if let disklessImagePath {
         configuration.nonvolatileMemoryImagePath = path
     }
 } else if disklessChangesPath != nil {
-    FileHandle.standardError.write("xiri: --diskless-changes goes with --diskless\n".data(using: .utf8)!)
-    exit(2)
+    fail("--diskless-changes goes with --diskless", code: 2)
 }
 
 if sharedFolder != nil, !hasNetwork {
-    FileHandle.standardError.write("xiri: --share needs the network\n".data(using: .utf8)!)
-    exit(2)
+    fail("--share needs the network", code: 2)
 }
 let machine: IndigoMachine
 do {
     machine = try IndigoMachine(configuration: configuration)
 } catch {
-    FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
-    exit(1)
+    fail("\(error)", code: 1)
 }
 func reportOmittedSongs() {
     guard let count = machine.compactDiscReader?.omittedSongCount, count > 0 else { return }
@@ -366,8 +378,7 @@ if hasNetwork {
     if let networkBootPath {
         bootSource = openNetworkBootSource(path: networkBootPath)
         guard bootSource != nil else {
-            FileHandle.standardError.write("xiri: --netboot \(networkBootPath) is neither a folder nor an image with an EFS file system\n".data(using: .utf8)!)
-            exit(1)
+            fail("--netboot \(networkBootPath) is neither a folder nor an image with an EFS file system", code: 1)
         }
     }
     var fileServer: NetworkFileServer?
@@ -377,16 +388,14 @@ if hasNetwork {
             FileHandle.standardError.write("xiri: \($0)\r\n".data(using: .utf8)!)
         }
         guard fileServer != nil else {
-            FileHandle.standardError.write("xiri: --share: could not open the folder \(sharedFolder!)\n".data(using: .utf8)!)
-            exit(1)
+            fail("--share: could not open the folder \(sharedFolder!)", code: 1)
         }
     }
     let network = UserModeNetwork(forwards: networkForwards, bootSource: bootSource, fileServer: fileServer) { text in
         FileHandle.standardError.write("xiri: network boot: \(text)\n".data(using: .utf8)!)
     }
     guard let network else {
-        FileHandle.standardError.write("xiri: could not set up the network: \(String(cString: strerror(errno)))\n".data(using: .utf8)!)
-        exit(1)
+        fail("could not set up the network: \(String(cString: strerror(errno)))", code: 1)
     }
     machine.ethernetController.link = network
     guestClipboard = GuestClipboard { network.connectToGuest(port: $0) }
@@ -556,12 +565,18 @@ func flushConsoleOutput() {
     if !pendingOutput.isEmpty { writeConsole(pendingOutput); pendingOutput.removeAll(keepingCapacity: true) }
 }
 
+if appMachine != nil, machine.scsiController.targets.values.contains(where: { !$0.hasImageToItself }) {
+    fail("Another running machine uses its hard disk.", code: 1)
+}
 do {
     try machine.powerOn()
-    if let savedMachine { try restore(savedMachine) }
+    if let savedMachine {
+        try restore(savedMachine)
+        // Its disk moves on from here, so there is no going back to it.
+        if let appMachine { try? FileManager.default.removeItem(atPath: appMachine.savedStatePath) }
+    }
 } catch {
-    FileHandle.standardError.write("xiri: \(error)\n".data(using: .utf8)!)
-    exit(1)
+    fail("\(error)", code: 1)
 }
 
 if let code = stopExceptionCode {

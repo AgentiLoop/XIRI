@@ -61,7 +61,7 @@ public final class SCSIStorageDevice: TimedDevice {
     }
 
     /// Set while no other XIRI has the hard disk's image open for writing.
-    private(set) var hasImageToItself = true
+    public private(set) var hasImageToItself = true
 
     /// Also for another file that has taken the place of the image.
     func openHardDiskImage(_ path: String) throws {

@@ -16,6 +16,9 @@ enum EmulationThread {
     }
 }
 
+/// What happened to the disks at the last restore, for the window to tell.
+nonisolated(unsafe) var restoreNotes = [String]()
+
 /// On the emulation thread. Returns what went wrong, if anything.
 @discardableResult func saveMachine(to name: String) -> String? {
     let start = Date(), folder = SavedMachine.folder(named: name)
@@ -56,6 +59,7 @@ func restore(_ saved: SavedMachine) throws {
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
     for note in notes { report(note) }
+    restoreNotes = notes
     report("the machine goes on from \(formatter.string(from: saved.date))")
 }
 

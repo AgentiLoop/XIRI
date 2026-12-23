@@ -29,6 +29,19 @@ final class BootPROMSupportTests: XCTestCase {
         XCTAssertEqual(try space.readWord(0x0900_0000), 0x2222_2222)
     }
 
+    func testDoubleSidedBanksHaveTheirSecondHalfInTheSecondSubbank() throws {
+        let space = PhysicalAddressSpace(mainMemorySizeInBytes: 32 << 20) // four 8 MB banks
+        // Declared as 128 MB with two subbanks: each side wraps every 4 MB.
+        space.configureMemoryBanks(descriptors: [0x7f20, 0, 0, 0])
+        try space.writeWord(0x0800_0000, 0x1111_1111)
+        try space.writeWord(0x0c00_0000, 0x2222_2222)
+        XCTAssertEqual([try space.readWord(0x0840_0000), try space.readWord(0x0c40_0000)], [0x1111_1111, 0x2222_2222])
+        // As a machine without a PROM starts: 32 MB in one piece, every megabyte its own.
+        space.configureMemoryBanks(descriptors: MemoryController(mainMemorySizeInBytes: 32 << 20).memoryBankDescriptors)
+        for megabyte in 0..<32 as Range<UInt32> { try space.writeWord(0x0800_0000 + megabyte << 20, megabyte) }
+        for megabyte in 0..<32 as Range<UInt32> { XCTAssertEqual(try space.readWord(0x0800_0000 + megabyte << 20), megabyte) }
+    }
+
     /// Clocks one Microwire bit into the EEPROM through the HPC aux register pins.
     func clock(_ eeprom: MicrowireSerialEEPROM, _ bit: Bool) {
         eeprom.updatePins(chipSelect: true, serialClock: false, dataInput: bit)

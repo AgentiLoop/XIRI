@@ -209,7 +209,8 @@ public final class MemoryController: MemoryMappedDevice, TimedDevice {
             if bankIndex < bankCount {
                 let bankBase = PhysicalAddressSpace.mainMemoryPhysicalBase + bankIndex * bankSize
                 let sizeUnits = (bankSize / 0x0040_0000) - 1
-                descriptor = 0x2000 | ((sizeUnits & 0x1f) << 8) | ((bankBase >> 22) & 0xff)
+                let subbankFlag: UInt32 = PhysicalAddressSpace.isDoubleSided(bankMegabytes: Int(bankSize >> 20)) ? 0x4000 : 0
+                descriptor = 0x2000 | subbankFlag | ((sizeUnits & 0x1f) << 8) | ((bankBase >> 22) & 0xff)
             }
             descriptors |= descriptor << (slot == 0 ? 16 : 0)
         }

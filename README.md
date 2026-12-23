@@ -21,6 +21,25 @@ swift test -c release
 
 The publication check passed **229 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
 
+## The Mac app
+
+```sh
+App/make-app.sh
+open .build/XIRI.app
+```
+
+This makes a double-clickable **XIRI.app**; drag it to Applications if you like. It shows your machines. *New Machine* makes one: choose the boot PROM of an Indigo R4000 (IP20) and a hard disk image with IRIX, and press *Start*. Graphics board, memory, CD-ROM drive, shared folder, prints and sound are set in the same window.
+
+- **Closing the window or quitting** offers to save the machine as it is; next time it goes on from there with *Continue*. *Turn Off* is like pulling the plug, so shut IRIX down first.
+- **Several machines** can run at once: *Open Another Machine…* in the XIRI menu. Two machines cannot use the same hard disk at the same time.
+- Each machine has a folder in `~/Library/Application Support/XIRI/Machines` with its settings, NVRAM, saved state and any disk XIRI made for it.
+- The serial console, network boot, port forwarding, diskless machines and the debugging options need the [command line](#run-in-a-visible-window). `XIRI.app/Contents/MacOS/xiri` with options is the same program.
+- The app is built for your Mac's processor and signed only for use on it. Set `SIGN_ID` to a Developer ID identity to sign it with that; notarizing is up to you.
+
+### Installing IRIX on a new disk
+
+*New > Empty Disk* beside *Hard disk* makes a disk that already has SGI's volume header, so `fx` is not needed. Put an IRIX 5.3 CD that supports the IP20 in the CD-ROM drive, start the machine, and at the PROM's menu choose *Install System Software*, *Local CD-ROM*. Answer `yes` and `y` to make the file system, then enter `go` at the `Inst>` prompt and `quit` when it is done. With the CD "IRIX 5.3 for Indy R4400 175MHz", enter `set rulesoverride on` before `go`: it calls itself incompatible with this machine, but works. The installation took about 15 minutes here at full speed from the command line; the app runs at the speed of a real Indigo. Fit the graphics board you want to use before installing.
+
 ## Run in a visible window
 
 Use your own IP20 PROM, installed IRIX disk image and a separate NVRAM file. Replace the example paths:
@@ -278,7 +297,7 @@ Serial port 1 is attached to the terminal; Ctrl-] exits terminal input. Useful o
 |---|---|
 | `--cdrom /path/to/install.iso` | Attach a guest install CD image, a folder of songs, or `empty` for a drive without a disc |
 | `--resume /path/to/name.xiristate` | Go on with a saved machine |
-| `--memory 64` | Set main memory in MB |
+| `--memory 64` | Set main memory in MB: 16, 32, 64, 128 or 256 |
 | `--dump-state` | Print processor and device state on exit |
 | `--instructions N` | Stop after a bounded instruction count |
 | `--screenshot /absolute/path/image.png` | Save the display on exit |

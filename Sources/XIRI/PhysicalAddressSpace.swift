@@ -113,6 +113,11 @@ public final class PhysicalAddressSpace {
     /// The SIMMs are modelled as four equal banks, bank n occupying backing
     /// bytes n*bankSize ..< (n+1)*bankSize.
     public static let memoryBankCount = 4
+    /// The boot PROM takes a bank of 4, 16 or 64 MB with one side, and finds
+    /// one of 8 or 32 MB broken unless it has two, each a subbank of half the
+    /// size. A bank of 128 MB is taken to be like those.
+    static func isDoubleSided(bankMegabytes: Int) -> Bool { [8, 32, 128].contains(bankMegabytes) }
+
     public var installedBankSizeInBytes: UInt32 { mainMemorySizeInBytes / UInt32(PhysicalAddressSpace.memoryBankCount) }
 
     /// Rebuilds the 1 MB-granular decode of the 256 MB memory window from the
@@ -132,19 +137,22 @@ public final class PhysicalAddressSpace {
             let bankBase = UInt32(descriptor & 0xff) << 22
             let firstWindowMegabyte = Int((bankBase &- PhysicalAddressSpace.mainMemoryPhysicalBase) >> 20)
             // 0x4000 declares the bank as two subbanks (double-sided SIMMs), the
-            // second starting halfway through the declared size. The modelled
-            // SIMMs are single-sided, so that second half has no memory.
+            // second starting halfway through the declared size. With
+            // single-sided SIMMs that second half has no memory.
             let declaresTwoSubbanks = (descriptor & 0x4000) != 0
             let populatedMegabytes = declaresTwoSubbanks ? declaredMegabytes / 2 : declaredMegabytes
+            let hasTwoSides = PhysicalAddressSpace.isDoubleSided(bankMegabytes: installedMegabytesPerBank)
+            let megabytesPerSide = hasTwoSides ? installedMegabytesPerBank / 2 : installedMegabytesPerBank
             for declaredMegabyte in populatedMegabytes..<declaredMegabytes {
                 let windowMegabyte = firstWindowMegabyte + declaredMegabyte
                 guard windowMegabyte >= 0 && windowMegabyte < bankDecodeTable.count else { continue }
-                bankDecodeTable[windowMegabyte] = PhysicalAddressSpace.decodedWithoutMemory
+                bankDecodeTable[windowMegabyte] = !hasTwoSides ? PhysicalAddressSpace.decodedWithoutMemory
+                    : Int32(bankIndex * installedMegabytesPerBank + megabytesPerSide + (declaredMegabyte - populatedMegabytes) % megabytesPerSide)
             }
             for declaredMegabyte in 0..<populatedMegabytes {
                 let windowMegabyte = firstWindowMegabyte + declaredMegabyte
                 guard windowMegabyte >= 0 && windowMegabyte < bankDecodeTable.count else { continue }
-                bankDecodeTable[windowMegabyte] = Int32(bankIndex * installedMegabytesPerBank + declaredMegabyte % installedMegabytesPerBank)
+                bankDecodeTable[windowMegabyte] = Int32(bankIndex * installedMegabytesPerBank + declaredMegabyte % megabytesPerSide)
             }
         }
     }
