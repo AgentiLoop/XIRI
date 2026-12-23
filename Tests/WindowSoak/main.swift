@@ -1,9 +1,15 @@
 // Runs IRIX behind the real IndigoScreenView without a visible window, opens programs at random and checks that X answers and the picture stays live.
-// Build: swiftc -O -I .build/release Tests/WindowSoak/main.swift Sources/XIRICommandLine/{DisplayWindow,ScreenshotWriter}.swift .build/release/libXIRI.a -o soak
+// Build: swiftc -O -I .build/release Tests/WindowSoak/main.swift Sources/XIRICommandLine/{ClipboardSharing,DisplayWindow,ScreenshotWriter}.swift .build/release/libXIRI.a -o soak
 // Use copies of the disk and NVRAM: PROM NVRAM DISK PICTURE-PREFIX paced|fast SECONDS lg1|xs24|xs24z SEED. The disk needs a guest account without a password.
 import AppKit
 import XIRI
 setvbuf(stdout, nil, _IOLBF, 0)
+// What the window's sources expect from the rest of the program: no clipboard, no saving.
+let sharesClipboard = false
+var guestClipboard: GuestClipboard?
+enum EmulationThread { static func perform(_ body: @escaping () -> Void) {} }
+func saveMachine(to name: String) -> String? { nil }
+func restoreMachine(from name: String) -> String? { nil }
 let a = CommandLine.arguments, paced = a[5] == "paced"
 var c = IndigoMachine.Configuration()
 c.bootPROMImagePath = a[1]; c.nonvolatileMemoryImagePath = a[2]; c.scsiDevices.append((1, a[3], .hardDisk))
