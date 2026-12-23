@@ -49,6 +49,7 @@ usage: xiri [options]
                          copy <file> (save the text marked in IRIX there); the last two need the network,
                          save <folder> (the machine as it is now, for --resume), restore <folder>,
                          printer <folder>|mac|mac:<queue>|none,
+                         speed full|real (with --window),
                          insert <image or folder> (put a disc in the CD-ROM drive), eject,
                          tape <file> (put a tape in the tape drive), tape-eject,
                          eject force (even if the guest has locked the drive),
@@ -57,7 +58,8 @@ usage: xiri [options]
   --window               show the graphics screen in a window (keys go to the SGI keyboard), or with
                          --no-graphics the serial console;
                          the machine then runs no faster than a real 100 MHz Indigo
-  --full-speed           with --window, run as fast as the host allows
+  --full-speed           with --window, let the guest work as fast as the host allows; its waiting still takes
+                         its time. Also in the Machine menu
   --no-sound             with --window, do not play the guest's sound on the Mac
   --audio-input <sound file>|microphone|microphone:<name>|cdrom  what the guest's
                          microphone and line jacks hear: the file, repeated, or
@@ -715,6 +717,7 @@ func runControlCommands() {
                 }
             }
         case "printer": connectPrinter(argument)
+        case "speed": runsAtFullSpeed = argument == "full"
         case "save": saveMachine(to: argument)
         case "restore": restoreMachine(from: argument)
         case "insert", "eject":
@@ -752,9 +755,9 @@ func runControlCommands() {
 func runEmulationAndReport() {
     let startTime = Date(), startCount = machine.processor.executedInstructionCount
     // Not the calendar clock: that one can be set back, and the guest would crawl until it caught up.
-    let pacingStart = ProcessInfo.processInfo.systemUptime
+    var pace = MachinePace(isFullSpeed: runsAtFullSpeed, now: ProcessInfo.processInfo.systemUptime)
     var executedSoFar: UInt64 = 0
-    var pacingSlack = 0.0
+    var idleSoFar = machine.processor.idleInstructionCount
     while executedSoFar < instructionLimit {
         let chunk = min(UInt64(1_000_000), instructionLimit - executedSoFar)
         let stillRunning = machine.run(instructionCount: chunk)
@@ -796,13 +799,12 @@ func runEmulationAndReport() {
         executedSoFar += chunk
         flushConsoleOutput()
         if !stillRunning { break }
-        if showsWindow && !runsAtFullSpeed {
-            // Keep guest time from running ahead of the wall clock, or the
-            // guest's clocks, key repeat and screen saver all run fast.
-            let emulatedSeconds = Double(executedSoFar) / Double(EmulatedTimeBase.processorClockHertz)
-            let ahead = emulatedSeconds - (ProcessInfo.processInfo.systemUptime - pacingStart) - pacingSlack
-            if ahead > 0.002 { Thread.sleep(forTimeInterval: min(ahead, 0.05)) }
-            else if ahead < -0.5 { pacingSlack += ahead }   // fell behind: do not try to catch up
+        if showsWindow {
+            let idle = machine.processor.idleInstructionCount
+            pace.isFullSpeed = runsAtFullSpeed
+            let pause = pace.pause(afterInstructions: chunk, idle: idle &- idleSoFar, now: ProcessInfo.processInfo.systemUptime)
+            idleSoFar = idle
+            if pause > 0 { Thread.sleep(forTimeInterval: pause) }
         }
     }
     flushConsoleOutput()

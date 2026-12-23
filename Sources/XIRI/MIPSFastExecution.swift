@@ -128,6 +128,7 @@ extension MIPSProcessor {
                    multiplyDivideHigh == high, multiplyDivideLow == low, memcmp(before.baseAddress!, generalRegisters, 32 * 8) == 0 {
                     let rounds = max(0, min(budget - length, instructionsBeforeTimer)) / length
                     passTime(instructions: rounds * length)
+                    idleInstructionCount &+= UInt64(length + rounds * length)
                     return length + rounds * length
                 }
             }

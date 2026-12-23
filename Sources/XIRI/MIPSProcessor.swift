@@ -117,6 +117,8 @@ public final class MIPSProcessor {
     /// The same for the fast loop (MIPSFastExecution.swift), with addresses of the host.
     let hostPages: UnsafeMutablePointer<HostPage>
     var idleLoop = IdleLoopDetector()
+    /// Of the executed instructions, those the guest only waited with.
+    public internal(set) var idleInstructionCount: UInt64 = 0
     /// Leaves out the fast loop, to compare it with.
     public var executesExactly = false
 

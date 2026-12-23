@@ -13,6 +13,7 @@ func restoreMachine(from name: String) -> String? { nil }
 let printOutput = PrintOutput(.init(NSTemporaryDirectory() + "xiri-soak-prints")) { print($0) }
 func connectPrinter(_ name: String) {}
 var appMachine: LibraryMachine?
+var runsAtFullSpeed = false
 var restoreNotes = [String]()
 let a = CommandLine.arguments, paced = a[5] == "paced"
 var c = IndigoMachine.Configuration()

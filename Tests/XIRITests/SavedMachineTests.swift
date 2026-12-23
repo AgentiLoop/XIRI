@@ -54,7 +54,7 @@ final class SavedMachineTests: XCTestCase {
         let graphics = machine.expressGraphics!
         let devices: [(Any, String, Set<String>)] = [
             (machine.processor, "processor", ["physicalAddressSpace", "floatingPointImplementationRevision", "firmwareServiceCallHandler",
-                "translationCacheVirtualPageTags", "translationCachePhysicalPageBases", "translationCacheWritableFlags", "hostPages", "idleLoop", "executesExactly",
+                "translationCacheVirtualPageTags", "translationCachePhysicalPageBases", "translationCacheWritableFlags", "hostPages", "idleLoop", "idleInstructionCount", "executesExactly",
                 "translationEntries", "recordsInstructionHistory", "instructionHistory", "instructionHistoryNext", "exceptionObserver"]),
             (machine.processor.translationEntries[0], "processor.translationEntries0", []),
             (machine.physicalAddressSpace, "memory", ["mainMemorySizeInBytes", "bootPROMBytes", "bootPROMSizeInBytes", "deviceWindows",

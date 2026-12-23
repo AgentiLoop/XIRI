@@ -190,6 +190,10 @@ final class MIPSFastExecutionTests: XCTestCase {
                 XCTAssertEqual(values(fast), values(exact), "slice \(slice)")
             }
             XCTAssertEqual(fast.executedInstructionCount, 200_000)
+            // The timer's exceptions stay in their handler here, so only the first may cut the waiting short.
+            XCTAssertLessThanOrEqual(fast.idleInstructionCount, 150_000)
+            if compare == 700_001 { XCTAssertGreaterThan(fast.idleInstructionCount, 140_000) }
+            XCTAssertEqual(exact.idleInstructionCount, 0)
         }
     }
 }

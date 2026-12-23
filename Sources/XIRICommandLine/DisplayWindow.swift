@@ -327,6 +327,8 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             machineMenu.addItem(withTitle: "Serial Console", action: #selector(showSerialConsole), keyEquivalent: "t").target = self
             machineMenu.addItem(.separator())
         }
+        machineMenu.addItem(withTitle: "Full Speed", action: #selector(changeSpeed), keyEquivalent: "").target = self
+        machineMenu.addItem(.separator())
         machineMenu.addItem(withTitle: "Show Prints", action: #selector(showPrints), keyEquivalent: "").target = self
         machineMenu.addItem(withTitle: "Choose Folder for Prints…", action: #selector(choosePrintFolder), keyEquivalent: "").target = self
         // Neither can reach the guest.
@@ -368,6 +370,7 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
             item.title = name.map { "Eject " + $0 } ?? "Eject"
             return name != nil
         }
+        if item.action == #selector(changeSpeed) { item.state = runsAtFullSpeed ? .on : .off }
         if item.action == #selector(showPrints) { return printFolder != nil }
         return item.action != #selector(chooseDisc) || drive != nil
     }
@@ -383,6 +386,9 @@ final class DisplayWindowController: NSObject, NSWindowDelegate, NSApplicationDe
         releaseMouse()
         serialConsole.show()
     }
+
+    /// For long work such as an installation. The next start is at real speed again.
+    @objc private func changeSpeed() { EmulationThread.perform { runsAtFullSpeed.toggle() } }
 
     // MARK: Ending
 

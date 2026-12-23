@@ -36,12 +36,13 @@ This makes a double-clickable **XIRI.app**; drag it to Applications if you like.
 - **Several machines** can run at once: *Open Another Machine…* in the XIRI menu. Two machines cannot use the same hard disk at the same time.
 - Each machine has a folder in `~/Library/Application Support/XIRI/Machines` with its settings, NVRAM, saved state and any disk XIRI made for it.
 - *Serial Console* in the Machine menu opens [IRIX's second way in](#the-serial-console).
+- *Full Speed* in the Machine menu lets IRIX work as fast as your Mac can, for long jobs. While IRIX only waits, its time still keeps to the clock. The next start is at the speed of a real Indigo again.
 - Network boot, port forwarding, diskless machines and the debugging options need the [command line](#run-in-a-visible-window). `XIRI.app/Contents/MacOS/xiri` with options is the same program.
 - The app is built for your Mac's processor and signed only for use on it. Set `SIGN_ID` to a Developer ID identity to sign it with that; notarizing is up to you.
 
 ### Installing IRIX on a new disk
 
-*New > Empty Disk* beside *Hard disk* makes a disk that already has SGI's volume header, so `fx` is not needed. Put an IRIX 5.3 CD that supports the IP20 in the CD-ROM drive, start the machine, and at the PROM's menu choose *Install System Software*, *Local CD-ROM*. Answer `yes` and `y` to make the file system, then enter `go` at the `Inst>` prompt and `quit` when it is done. With the CD "IRIX 5.3 for Indy R4400 175MHz", enter `set rulesoverride on` before `go`: it calls itself incompatible with this machine, but works. The installation took about 15 minutes here at full speed from the command line; the app runs at the speed of a real Indigo. Fit the graphics board you want to use before installing.
+*New > Empty Disk* beside *Hard disk* makes a disk that already has SGI's volume header, so `fx` is not needed. Put an IRIX 5.3 CD that supports the IP20 in the CD-ROM drive, start the machine, and at the PROM's menu choose *Install System Software*, *Local CD-ROM*. Answer `yes` and `y` to make the file system, then enter `go` at the `Inst>` prompt and `quit` when it is done. With the CD "IRIX 5.3 for Indy R4400 175MHz", enter `set rulesoverride on` before `go`: it calls itself incompatible with this machine, but works. The installation took about 15 minutes here at full speed from the command line; in the app, turn on *Full Speed* in the Machine menu for it. Fit the graphics board you want to use before installing.
 
 ## Run in a visible window
 
@@ -55,7 +56,7 @@ Use your own IP20 PROM, installed IRIX disk image and a separate NVRAM file. Rep
   --video --window
 ```
 
-**`--window` is required to open a Mac window.** `--video` selects the guest graphics console; by itself it remains headless. Click inside the window to capture the mouse; Escape releases it. Add `--full-speed` to remove the windowed execution speed limit.
+**`--window` is required to open a Mac window.** `--video` selects the guest graphics console; by itself it remains headless. Click inside the window to capture the mouse; Escape releases it. Add `--full-speed` to let the guest work as fast as the Mac can.
 
 For the experimental XS24 board, use an IRIX installation configured for that board:
 
