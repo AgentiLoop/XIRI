@@ -20,17 +20,21 @@ private final class MetalScreenImageSource: IndigoScreenImageSource {
     /// The next frame can differ without new guest drawing.
     var isHoldingExposure: Bool { renderer.isHoldingExposure }
 }
+/// Holds the picture after a screen copy until the repaint that follows it is
+/// over: drawing has paused for 0.1 s, at least 0.5 s after the copy. A guest
+/// that animates never pauses, so after 1 s the picture is live again, and
+/// further copies are not held until there has been a pause.
 struct WindowCopyPresentationGate {
     private var observedGeneration: UInt64?
     private var observedCopyCount = 0
     private var pendingSince: TimeInterval?
     private var lastChange: TimeInterval = 0
-
-    private(set) var shouldBlank = false
+    private var guestIsAnimating = false
 
     mutating func shouldPresent(generation: UInt64, copyCount: Int, now: TimeInterval) -> Bool {
         let initialized = observedGeneration != nil
-        if initialized, copyCount != observedCopyCount, pendingSince == nil {
+        if now - lastChange >= 0.1 { guestIsAnimating = false }
+        if initialized, copyCount != observedCopyCount, pendingSince == nil, !guestIsAnimating {
             pendingSince = now
         }
         if generation != observedGeneration || copyCount != observedCopyCount {
@@ -39,19 +43,15 @@ struct WindowCopyPresentationGate {
         observedGeneration = generation
         observedCopyCount = copyCount
         guard let start = pendingSince else { return true }
-        // A live Showcase repaint can outlast the retention bound. Blank rather
-        // than publish unfinished pixels; restore only after the quiet interval.
-        guard now - start >= 0.5 && now - lastChange >= 0.1 else {
-            shouldBlank = now - start >= 1.0
+        if now - start >= 1.0 {
+            guestIsAnimating = now - lastChange < 0.1
+        } else if now - start < 0.5 || now - lastChange < 0.1 {
             return false
         }
         pendingSince = nil
-        shouldBlank = false
         return true
     }
 }
-
-
 
 final class IndigoScreenView: NSView {
     let machine: IndigoMachine
@@ -159,22 +159,11 @@ final class IndigoScreenView: NSView {
 
     private var presentationGate = WindowCopyPresentationGate()
 
-    private func deferPresentation() {
-        guard presentationGate.shouldBlank else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.contents = nil
-        layer?.backgroundColor = NSColor.black.cgColor
-        CATransaction.commit()
-        lastDrawnGeneration = .max
-    }
-
     func refreshIfChanged() {
         let generation = machine.screenImageSource.frameBufferGeneration
         if let graphics = machine.expressGraphics {
             guard presentationGate.shouldPresent(generation: generation,
                 copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else {
-                deferPresentation()
                 return
             }
         }
@@ -184,7 +173,6 @@ final class IndigoScreenView: NSView {
         if let graphics = machine.expressGraphics {
             guard presentationGate.shouldPresent(generation: graphics.frameBufferGeneration,
                 copyCount: graphics.completedScreenCopyCount, now: ProcessInfo.processInfo.systemUptime) else {
-                deferPresentation()
                 return
             }
         }
