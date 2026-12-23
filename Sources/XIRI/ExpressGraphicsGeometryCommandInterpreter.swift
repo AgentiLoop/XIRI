@@ -25,8 +25,9 @@
 // GR2 has no texture unit: IRIX's libraries texture on the CPU and send the
 // pixels, so texture coordinates (0x032) need no work here. An XS24 has no
 // Z-buffer either; the libraries keep one in memory and send single pixels.
-// Not modelled: depth and stencil planes, volume and CMYK pixel modes, and the
-// NURBS evaluators (0x087...0x09d). Their state commands are kept unused.
+// Curves and surfaces: ExpressGraphicsGeometryEvaluators.swift.
+// Not modelled: depth and stencil planes, volume and CMYK pixel modes. Their
+// state commands are kept unused.
 // Sampling rules (pixel centres, half-open spans, integer line stepping) are
 // model choices in the manner of the references.
 
@@ -149,6 +150,8 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         /// The span the next colours are drawn along: biased position, step.
         var spanX: Float = 0, spanY: Float = 0, spanStepX: Float = 1, spanStepY: Float = 0
 
+        var evaluators = Evaluators()
+
         var vertexRoutine: UInt32 = 0
         var assembledVertices = [ClipVertex]()
         var stripVertexCount = 0
@@ -254,6 +257,13 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         case 0x035, 0x10d: return 3
         case 0x069, 0x06c: return 13
         case 0x029: return 6
+        case 0x088: return 7
+        case 0x089: return 3
+        case 0x08a: return 4
+        case 0x08b: return 5
+        case 0x08c: return 6
+        case 0x08e, 0x091, 0x092, 0x093, 0x09b: return 1
+        case 0x095, 0x096, 0x097: return 2
         case 0x18c: return 15
         case 0x18d: return 23
         case 0x18e: return 39
@@ -284,6 +294,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
              0x018, 0x019, 0x01a, 0x01b, 0x01c, 0x01e, 0x020, 0x021, 0x022, 0x024, 0x026, 0x027,
              0x041, 0x042, 0x044, 0x04b, 0x05b, 0x068, 0x082, 0x083, 0x09e, 0x09f, 0x0a3, 0x0a7, 0x0a8,
              0x00b, 0x00c, 0x01d, 0x02d, 0x043, 0x05c, 0x05e, 0x0b1, 0x0b3,
+             0x087, 0x08d, 0x08f, 0x090, 0x094, 0x098, 0x099, 0x09a, 0x09c, 0x09d,
              0x0bc, 0x0bd, 0x0cd, 0x0ce, 0x0cf, 0x0e9, 0x0ea, 0x107, 0x18f, 0x0e2, 0x0e3, 0x0e6, 0x0f6, 0x108, 0x1a4, 0x1e7:
             return 1
         case 0x06f, 0x072: return 1
@@ -437,35 +448,24 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             // Integer components arrive scaled to 0...255.
             func component(_ word: ReceivedWord) -> Float { word.isInteger ? word.number / 255 : word.number }
             if conversion == 3 || conversion == 4 {
-                (context.red, context.green, context.blue) = (component(words[0]), component(words[1]), component(words[2]))
-                context.alpha = conversion == 4 ? component(words[3]) : 1
+                setCurrentColor(SIMD4(component(words[0]), component(words[1]), component(words[2]),
+                                      conversion == 4 ? component(words[3]) : 1), overridesLighting: entry == 0x113)
             } else {
                 // One packed word: IRIS GL keeps red in the low byte, OpenGL in the high one.
                 let packed = words[0].value
                 func byte(_ shift: UInt32) -> Float { Float((packed >> shift) & 0xff) / 255 }
-                (context.red, context.green, context.blue) = entry == 0x113 ? (byte(0), byte(8), byte(16))
-                                                                             : (byte(24), byte(16), byte(8))
-                context.alpha = byte(entry == 0x113 ? 24 : 0)
+                setCurrentColor(entry == 0x113 ? SIMD4(byte(0), byte(8), byte(16), byte(24))
+                                               : SIMD4(byte(24), byte(16), byte(8), byte(0)), overridesLighting: entry == 0x113)
             }
-            let tracking = context.keptStateWords[0x081] ?? [0, 0, 0]
-            context.irisColorOverridesLighting = entry == 0x113 && tracking[0] == 0
-            if tracking[2] != 0 {
-                let color = [context.red.bitPattern, context.green.bitPattern, context.blue.bitPattern, context.alpha.bitPattern]
-                let token: UInt32
-                switch tracking[0] {
-                case 1: token = 0x076
-                case 2, 5: token = 0x078
-                case 3: token = 0x07a
-                case 4: token = 0x07c
-                default: token = 0
-                }
-                if token != 0 {
-                    for face in 0...1 where tracking[1] == UInt32(face) || tracking[1] == 2 {
-                        context.keptStateWords[token + UInt32(face)] = color
-                        if tracking[0] == 5 { context.keptStateWords[0x07a + UInt32(face)] = color }
-                    }
-                }
-            }
+        case 0x088:
+            if !setEvaluatorMap(words: words) { abandonedCommandCount += 1 }
+        case 0x089, 0x08a, 0x08b, 0x08c:
+            setEvaluatorPoint(words: words)
+        case 0x08e: context.evaluators.edges.second = words[0].number
+        case 0x091, 0x092: drawEvaluatedEdgePair(u: words[0].number, frameBuffer: &frameBuffer)
+        case 0x093: startVertexRoutine(0x065, frameBuffer: &frameBuffer)
+        case 0x095, 0x096, 0x097: drawEvaluatedPoint(u: words[0].number, v: words[1].number, frameBuffer: &frameBuffer)
+        case 0x09b: drawEvaluatedPoint(u: words[0].number, v: 0, frameBuffer: &frameBuffer)
         case 0x063, 0x045:
             let (x, y, z, w) = coordinates()
             if entry == 0x045 { context.graphicsPosition = SIMD4(x, y, z, w) }
@@ -523,6 +523,36 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         }
     }
 
+    /// IRIS GL's colour lies over the lighting until the next normal.
+    mutating func setCurrentColor(_ value: SIMD4<Float>, overridesLighting: Bool) {
+        (context.red, context.green, context.blue, context.alpha) = (value.x, value.y, value.z, value.w)
+        let tracking = context.keptStateWords[0x081] ?? [0, 0, 0]
+        context.irisColorOverridesLighting = overridesLighting && tracking[0] == 0
+        guard tracking[2] != 0 else { return }
+        let token: UInt32
+        switch tracking[0] {
+        case 1: token = 0x076
+        case 2, 5: token = 0x078
+        case 3: token = 0x07a
+        case 4: token = 0x07c
+        default: return
+        }
+        let color = [value.x.bitPattern, value.y.bitPattern, value.z.bitPattern, value.w.bitPattern]
+        for face in 0...1 where tracking[1] == UInt32(face) || tracking[1] == 2 {
+            context.keptStateWords[token + UInt32(face)] = color
+            if tracking[0] == 5 { context.keptStateWords[0x07a + UInt32(face)] = color }
+        }
+    }
+
+    /// A new vertex routine: what was assembled so far is finished.
+    private mutating func startVertexRoutine(_ entry: UInt32, frameBuffer: inout ExpressGraphicsFrameBuffer) {
+        finishAssembledPrimitive(frameBuffer: &frameBuffer)
+        context.vertexRoutine = entry
+        context.assembledVertices.removeAll(keepingCapacity: true)
+        context.stripVertexCount = 0
+        context.lineStippleCounter = 0
+    }
+
     // MARK: Fixed commands
 
     private mutating func completePendingCommand(_ fifoWordIndex: UInt32,
@@ -533,12 +563,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
         let entry = fifoWordIndex & Self.entryMask
         completedCommandCounts[entry, default: 0] += 1
         if fifoWordIndex & ~Self.entryMask == Self.loadVertexRoutineBit {
-            // A new vertex routine: what was assembled so far is finished.
-            finishAssembledPrimitive(frameBuffer: &frameBuffer)
-            context.vertexRoutine = entry
-            context.assembledVertices.removeAll(keepingCapacity: true)
-            context.stripVertexCount = 0
-            context.lineStippleCounter = 0
+            startVertexRoutine(entry, frameBuffer: &frameBuffer)
             return .accepted
         }
         let mailbox = Self.readbackMailboxSharedMemoryWord
@@ -711,7 +736,15 @@ struct ExpressGraphicsGeometryCommandInterpreter {
             break // The vertex routine that follows closes the primitive.
         case 0x05a:
             closeLineLoop(frameBuffer: &frameBuffer)
-        case 0x04b:
+        case 0x087, 0x09d: context.evaluators = Evaluators()
+        case 0x08d: context.evaluators.mapBeingSent = nil
+        case 0x08f:
+            let edges = context.evaluators.edges
+            context.evaluators.edges = (edges.second, edges.first)
+        case 0x09a: startVertexRoutine(0x056, frameBuffer: &frameBuffer)
+        case 0x090, 0x094: startVertexRoutine(0x047, frameBuffer: &frameBuffer)
+        case 0x099, 0x09c: startVertexRoutine(0x065, frameBuffer: &frameBuffer)
+        case 0x04b, 0x098:
             // Exchange the two vertices a triangle mesh keeps.
             let count = context.assembledVertices.count
             if count >= 2 {
@@ -987,7 +1020,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
 
     // MARK: Transformation and clipping
 
-    private mutating func transform(_ x: Float, _ y: Float, _ z: Float, _ w: Float) -> ClipVertex {
+    mutating func transform(_ x: Float, _ y: Float, _ z: Float, _ w: Float) -> ClipVertex {
         if !context.combinedMatrixIsCurrent {
             // Object to clip coordinates: model-view first, then projection.
             let modelView = context.modelViewMatrix, projection = context.projectionMatrix
@@ -1091,7 +1124,7 @@ struct ExpressGraphicsGeometryCommandInterpreter {
 
     // MARK: Primitive assembly
 
-    private mutating func receiveVertex(_ vertex: ClipVertex, frameBuffer: inout ExpressGraphicsFrameBuffer) {
+    mutating func receiveVertex(_ vertex: ClipVertex, frameBuffer: inout ExpressGraphicsFrameBuffer) {
         switch context.vertexRoutine {
         case 0x065:
             break // Outside a primitive.
