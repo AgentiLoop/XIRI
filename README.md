@@ -8,6 +8,10 @@ XIRI recreates the IP20 workstation with a MIPS R4000 processor, its DSP56001 au
 
 > **Early development.** XIRI is not a complete hardware implementation or a conformant OpenGL implementation. Selected IRIX 5.3 applications and depth-24 rendering probes have been exercised; that is not a guarantee that every application works. Supply your own firmware and operating-system images.
 
+## Download
+
+Get **XIRI.app** from the [latest release](https://github.com/AgentiLoop/XIRI/releases/latest), for Macs with Apple silicon and macOS 13 or later. It is signed and notarized. Unzip it, drag it to Applications, and go on with [The Mac app](#the-mac-app). You need your own boot PROM image and IRIX.
+
 ## Build and test
 
 Requires macOS 13 or later and a Swift 6 toolchain. The package provides the `XIRI` library and the `xiri` executable ([Package.swift](Package.swift)).
@@ -27,6 +31,8 @@ The suite has **476 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` ha
 
 ## The Mac app
 
+[Download it](#download), or build it yourself:
+
 ```sh
 App/make-app.sh
 open .build/XIRI.app
@@ -40,7 +46,7 @@ This makes a double-clickable **XIRI.app**; drag it to Applications if you like.
 - *Serial Console* in the Machine menu opens [IRIX's second way in](#the-serial-console).
 - *Full Speed* in the Machine menu lets IRIX work as fast as your Mac can, for long jobs. While IRIX only waits, its time still keeps to the clock. The next start is at the speed of a real Indigo again.
 - Network boot, port forwarding, diskless machines and the debugging options need the [command line](#run-in-a-visible-window). `XIRI.app/Contents/MacOS/xiri` with options is the same program.
-- The app is built for your Mac's processor and signed only for use on it. Set `SIGN_ID` to a Developer ID identity to sign it with that; notarizing is up to you.
+- An app you build yourself is for your Mac's processor and signed only for use on it. Set `SIGN_ID` to a Developer ID identity to sign it with that; `App/make-app.sh release` then also notarizes, staples and zips it.
 
 ### Installing IRIX on a new disk
 

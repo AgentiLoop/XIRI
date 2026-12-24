@@ -1,10 +1,16 @@
 #!/bin/zsh
-# Builds .build/XIRI.app for this Mac. It is signed for local use only; to give
-# it to others, set SIGN_ID to a Developer ID identity and notarize it.
+# Builds .build/XIRI.app for this Mac. It is signed for local use only, or with
+# SIGN_ID, a Developer ID identity.
+#   SIGN_ID=... App/make-app.sh release
+# makes one to give to others in .build/distribution: notarized with the keychain
+# profile NOTARY_PROFILE, stapled, and zipped beside its SHA256SUMS.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+release=${1:-}
+if [[ $release == release && -z ${SIGN_ID:-} ]]; then print -u2 "A release needs SIGN_ID."; exit 1; fi
 swift build -c release
 app=.build/XIRI.app work=.build/app-icon
+[[ $release == release ]] && app=.build/distribution/XIRI.app
 rm -rf $app $work
 mkdir -p $app/Contents/{MacOS,Resources} $work/AppIcon.iconset
 cat > $work/draw.swift <<'SWIFT'
@@ -41,3 +47,19 @@ else
 fi
 codesign --verify --strict $app
 print "Built $PWD/$app"
+if [[ $release == release ]]; then
+    version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" App/Info.plist)
+    archive=XIRI-$version-$(lipo -archs $app/Contents/MacOS/xiri).zip
+    cd .build/distribution
+    rm -f *.zip(N) SHA256SUMS.txt
+    ditto -c -k --keepParent XIRI.app $archive
+    xcrun notarytool submit $archive --keychain-profile "${NOTARY_PROFILE:-App Store Connect Profile}" --wait
+    xcrun stapler staple XIRI.app
+    xcrun stapler validate XIRI.app
+    spctl --assess --type execute --verbose XIRI.app
+    # Again, now with the ticket in the app.
+    rm $archive
+    ditto -c -k --keepParent XIRI.app $archive
+    shasum -a 256 $archive > SHA256SUMS.txt
+    print "Released $PWD/$archive"
+fi
