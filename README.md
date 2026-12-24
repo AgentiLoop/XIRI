@@ -23,7 +23,7 @@ The processor runs common instructions in a fast loop and leaves the rest to a s
 
 Floating point follows IEEE 754 in all four rounding modes. The exceptions are reported in the FPU's control register as on the R4000, and interrupt where a program enables them, so IRIX can send `SIGFPE`. What a real R4000 leaves to the operating system (denormalized numbers, not-a-numbers) is computed at once with the result IEEE asks for.
 
-The suite has **474 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
+The suite has **476 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
 
 ## The Mac app
 

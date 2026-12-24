@@ -74,6 +74,9 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
 
     /// Wired by the machine: (processor pin index, asserted).
     public var processorInterruptLineSetter: ((Int, Bool) -> Void)?
+    /// The time of the access under way. Devices are otherwise told the time
+    /// only every 1000 instructions, ten ticks of the master clock.
+    public var currentTimeProvider: (() -> UInt64)?
 
     public static let masterClockHertz: UInt64 = 1_000_000
 
@@ -151,8 +154,13 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
 
     // MARK: Registers
 
+    private func noteCurrentTime() {
+        if let now = currentTimeProvider?(), now > currentInstructionCount { currentInstructionCount = now }
+    }
+
     public func readRegister(offset: UInt32, byteCount: Int) -> UInt64? {
         let registerOffset = offset | 3
+        if registerOffset >= 0x33 { noteCurrentTime() }
         let value: UInt8
         switch registerOffset {
         case 0x03: value = localZeroStatus
@@ -172,6 +180,7 @@ public final class InterruptControllerAndIntervalTimer: MemoryMappedDevice, Time
 
     public func writeRegister(offset: UInt32, byteCount: Int, value: UInt64) -> Bool {
         let byteValue = UInt8(truncatingIfNeeded: value)
+        if offset | 3 >= 0x33 { noteCurrentTime() }
         switch offset | 3 {
         case 0x07: localZeroMask = byteValue
         case 0x0f: localOneMask = byteValue

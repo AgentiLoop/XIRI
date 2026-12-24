@@ -62,7 +62,7 @@ final class SavedMachineTests: XCTestCase {
             (machine.memoryController, "memoryController", ["mainMemorySizeInBytes", "physicalWordReader", "physicalWordWriter",
                 "graphicsDMAWordWriter", "physicalByteReader", "physicalByteWriter", "physicalMemoryWriter", "graphicsDMAInterruptLineSetter",
                 "memoryBankConfigurationHandler", "tracesRegisterAccess"]),
-            (machine.interruptController, "interruptController", ["counters", "processorInterruptLineSetter"]),
+            (machine.interruptController, "interruptController", ["counters", "processorInterruptLineSetter", "currentTimeProvider"]),
             (machine.interruptController.counters[0], "interruptController.counters0", []),
             (machine.peripheralController, "peripheralController", ["serialEEPROM", "scsiController", "ethernetController", "audioSystem", "parallelPort"]),
             (machine.parallelPort, "parallelPort", ["printer", "mainMemoryReader", "interruptLineSetter"]),

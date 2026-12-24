@@ -144,7 +144,7 @@ extension MIPSProcessor {
         guard !((status & 7) == 1 && (status & cp0Cause & 0xff00) != 0), status & 4 == 0, mode != 0x08, mode != 0x18 else { return (0, true) }
         let isKernel = mode != 0x10
         let limit: UInt32 = isKernel ? .max : 0x7fff_ffff
-        let budget = min(budget, instructionsBeforeTimer)
+        var budget = min(budget, instructionsBeforeTimer), delayCycles = 0
         let r = generalRegisters, pages = hostPages
         var pc = programCounter, next = nextProgramCounter, isDelaySlot = nextInstructionIsInDelaySlot
         var last = currentInstructionAddress, lastWasDelaySlot = currentInstructionIsInDelaySlot
@@ -155,6 +155,14 @@ extension MIPSProcessor {
         @inline(__always) func swapped(_ pointer: UnsafeMutableRawPointer) -> UInt32 { UInt32(bigEndian: pointer.load(as: UInt32.self)) }
         @inline(__always) func extended(_ value: UInt32) -> UInt64 { UInt64(bitPattern: Int64(Int32(bitPattern: value))) }
         @inline(__always) func extendedLow(_ value: UInt64) -> UInt64 { UInt64(bitPattern: Int64(Int32(truncatingIfNeeded: value))) }
+
+        /// The time of a loop that counts down, if it ends before the timer.
+        @inline(__always) func passBranchDelay() -> Bool {
+            guard count &+ 1 &+ MIPSProcessor.branchDelayCycles <= budget else { return false }
+            budget &-= MIPSProcessor.branchDelayCycles
+            delayCycles &+= MIPSProcessor.branchDelayCycles
+            return true
+        }
 
         loop: while count < budget {
             if _slowPath(pc & 0xffff_f003 != codePage) {
@@ -261,9 +269,15 @@ extension MIPSProcessor {
             case 0x02: target = next & 0xf000_0000 | (word & 0x03ff_ffff) &<< 2; branches = true
             case 0x03: r[31] = extended(next &+ 4); target = next & 0xf000_0000 | (word & 0x03ff_ffff) &<< 2; branches = true
             case 0x04: branch(r[s] == r[t])
-            case 0x05: branch(r[s] != r[t])
+            case 0x05:
+                let isTaken = r[s] != r[t]
+                if _slowPath(isTaken && word & 0xffff == 0xffff) { guard passBranchDelay() else { break loop } }
+                branch(isTaken)
             case 0x06: branch(Int64(bitPattern: r[s]) <= 0)
-            case 0x07: branch(Int64(bitPattern: r[s]) > 0)
+            case 0x07:
+                let isTaken = Int64(bitPattern: r[s]) > 0
+                if _slowPath(isTaken && word & 0xffff == 0xffff) { guard passBranchDelay() else { break loop } }
+                branch(isTaken)
             case 0x08:
                 let (sum, overflow) = Int32(truncatingIfNeeded: r[s]).addingReportingOverflow(Int32(truncatingIfNeeded: immediate))
                 guard !overflow else { break loop }
@@ -378,7 +392,7 @@ extension MIPSProcessor {
         }
         (programCounter, nextProgramCounter, nextInstructionIsInDelaySlot) = (pc, next, isDelaySlot)
         (currentInstructionAddress, currentInstructionIsInDelaySlot) = (last, lastWasDelaySlot)
-        passTime(instructions: count)
+        passTime(instructions: count &+ delayCycles)
         return (count, hasOnlyRead)
     }
 }

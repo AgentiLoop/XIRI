@@ -37,6 +37,16 @@ extension MIPSProcessor {
         }
     }
 
+    /// The R4000's pipeline loses two cycles with a taken branch, besides the
+    /// delay slot. Only BNE and BGTZ to themselves are charged for it: loops
+    /// that count down to let time pass, by which software measures the clock.
+    func passBranchDelay() {
+        executedInstructionCount &+= UInt64(MIPSProcessor.branchDelayCycles)
+        cp0Count &+= 1
+        if cp0Count == cp0Compare { cp0Cause |= 0x8000 }
+    }
+    static let branchDelayCycles = 2
+
     @inline(__always) func requireCoprocessorZeroUsable() throws(MIPSException) {
         if !isInKernelMode && (cp0Status & 0x1000_0000) == 0 {
             throw MIPSException(code: .coprocessorUnusable, coprocessorNumber: 0)
@@ -60,9 +70,15 @@ extension MIPSProcessor {
             nextProgramCounter = (programCounter & 0xf000_0000) | ((word & 0x03ff_ffff) << 2)
             nextInstructionIsInDelaySlot = true
         case 0x04: branchConditionally(registers[registerSourceIndex(word)] == registers[registerTargetIndex(word)], word)
-        case 0x05: branchConditionally(registers[registerSourceIndex(word)] != registers[registerTargetIndex(word)], word)
+        case 0x05:
+            let isTaken = registers[registerSourceIndex(word)] != registers[registerTargetIndex(word)]
+            branchConditionally(isTaken, word)
+            if isTaken, word & 0xffff == 0xffff { passBranchDelay() }
         case 0x06: branchConditionally(Int64(bitPattern: registers[registerSourceIndex(word)]) <= 0, word)
-        case 0x07: branchConditionally(Int64(bitPattern: registers[registerSourceIndex(word)]) > 0, word)
+        case 0x07:
+            let isTaken = Int64(bitPattern: registers[registerSourceIndex(word)]) > 0
+            branchConditionally(isTaken, word)
+            if isTaken, word & 0xffff == 0xffff { passBranchDelay() }
         case 0x08: // ADDI
             let (sum, overflow) = Int32(truncatingIfNeeded: registers[registerSourceIndex(word)])
                 .addingReportingOverflow(Int32(Int16(truncatingIfNeeded: word)))

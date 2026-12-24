@@ -196,4 +196,23 @@ final class MIPSFastExecutionTests: XCTestCase {
             XCTAssertEqual(exact.idleInstructionCount, 0)
         }
     }
+
+    /// BGTZ to itself with the count in its delay slot: two instructions a
+    /// round and, while it goes on, the two cycles the R4000 loses.
+    func testCountdownLoopTakesTheCyclesOfTheR4000() {
+        let words: [UInt32] = [encodeImmediate(0x09, 0, 8, 512), encodeImmediate(0x07, 8, 0, -1), encodeImmediate(0x09, 8, 8, -1)]
+        for compare in [UInt32(0), 1, 2, 500, 501, 1025, 1026] {
+            let pair = makeProcessors()
+            for processor in [pair.fast, pair.exact] {
+                for (index, word) in words.enumerated() { try! processor.physicalAddressSpace.writeWord(0x0802_0000 + UInt32(index * 4), word) }
+                processor.cp0Compare = compare
+                processor.jump(to: 0x8802_0000)
+                processor.executeInstructions(1 + 513 * 2)
+                XCTAssertEqual(processor.executedInstructionCount, 1 + 513 * 2 + 512 * 2)
+                XCTAssertEqual(processor.programCounter, 0x8802_000c)
+                XCTAssertEqual(processor.cp0Cause & 0x8000 != 0, (1...1026).contains(compare), "Compare \(compare)")
+            }
+            XCTAssertEqual(values(pair.fast), values(pair.exact), "Compare \(compare)")
+        }
+    }
 }

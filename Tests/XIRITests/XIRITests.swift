@@ -181,6 +181,18 @@ final class IndigoDeviceTests: XCTestCase {
         XCTAssertEqual(Int(high << 8 | low), 7500)
     }
 
+    func testTimerIsReadAtTheTimeOfTheAccess() {
+        let timer = InterruptControllerAndIntervalTimer()
+        var now: UInt64 = 1_250
+        timer.currentTimeProvider = { now }
+        for (offset, value) in [(UInt32(0x3f), UInt64(0xb4)), (0x3b, 0x10), (0x3b, 0x27)] { _ = timer.writeRegister(offset: offset, byteCount: 1, value: value) }
+        now += 2_100
+        _ = timer.writeRegister(offset: 0x3f, byteCount: 1, value: 0x80)
+        now += 5_000
+        let low = timer.readRegister(offset: 0x3b, byteCount: 1)!, high = timer.readRegister(offset: 0x3b, byteCount: 1)!
+        XCTAssertEqual(high << 8 | low, 10_000 - 21)
+    }
+
     func testTimerZeroInterruptLatchesUntilCleared() {
         let timer = InterruptControllerAndIntervalTimer()
         var assertedLines = Set<Int>()
