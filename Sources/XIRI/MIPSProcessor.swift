@@ -98,6 +98,12 @@ public final class MIPSProcessor {
     public let floatingPointRegisters: UnsafeMutablePointer<UInt64>
     public var floatingPointControlStatus: UInt32 = 0
     public let floatingPointImplementationRevision: UInt32 = 0x0000_0500
+    /// Where operands and results of one floating-point operation pass through
+    /// memory, so that the Mac carries it out between clearing and reading its
+    /// own exception flags (MIPSFloatingPointUnit.swift).
+    let floatingPointHostDoubles: UnsafeMutablePointer<Double>
+    let floatingPointHostSingles: UnsafeMutablePointer<Float>
+    let floatingPointHostInteger: UnsafeMutablePointer<Int64>
 
     // MARK: Machine connections
 
@@ -128,6 +134,12 @@ public final class MIPSProcessor {
         generalRegisters.initialize(repeating: 0, count: 32)
         floatingPointRegisters = UnsafeMutablePointer<UInt64>.allocate(capacity: 32)
         floatingPointRegisters.initialize(repeating: 0, count: 32)
+        floatingPointHostDoubles = .allocate(capacity: 3)
+        floatingPointHostDoubles.initialize(repeating: 0, count: 3)
+        floatingPointHostSingles = .allocate(capacity: 3)
+        floatingPointHostSingles.initialize(repeating: 0, count: 3)
+        floatingPointHostInteger = .allocate(capacity: 1)
+        floatingPointHostInteger.initialize(to: 0)
         translationCacheVirtualPageTags = .allocate(capacity: MIPSProcessor.translationCacheSlotCount)
         translationCacheVirtualPageTags.initialize(repeating: 0, count: MIPSProcessor.translationCacheSlotCount)
         translationCachePhysicalPageBases = .allocate(capacity: MIPSProcessor.translationCacheSlotCount)
@@ -153,6 +165,9 @@ public final class MIPSProcessor {
     deinit {
         generalRegisters.deallocate()
         floatingPointRegisters.deallocate()
+        floatingPointHostDoubles.deallocate()
+        floatingPointHostSingles.deallocate()
+        floatingPointHostInteger.deallocate()
         translationCacheVirtualPageTags.deallocate()
         translationCachePhysicalPageBases.deallocate()
         translationCacheWritableFlags.deallocate()

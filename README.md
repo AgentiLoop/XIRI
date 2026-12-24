@@ -21,7 +21,9 @@ swift test -c release
 
 The processor runs common instructions in a fast loop and leaves the rest to a slower, exact one. `Tests/ProcessorComparison` runs a whole machine both ways and compares registers, TLB and memory; its first lines say how to build it.
 
-The publication check passed **229 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
+Floating point follows IEEE 754 in all four rounding modes. The exceptions are reported in the FPU's control register as on the R4000, and interrupt where a program enables them, so IRIX can send `SIGFPE`. What a real R4000 leaves to the operating system (denormalized numbers, not-a-numbers) is computed at once with the result IEEE asks for.
+
+The suite has **474 Swift tests**. Diagnostic scripts under `Tests/XS24Probe` have separate self-tests; some require a particular locally supplied guest-library revision. They do not distribute vendor libraries.
 
 ## The Mac app
 
@@ -82,7 +84,7 @@ Add `--window` to have that [serial console](#the-serial-console) in a window in
 
 On the command line that setting is yours. While the NVRAM's `console` is `g`, the PROM stops at its menu (choose 1 to start IRIX); after `setenv console d` in the command monitor it starts by itself.
 
-For a directly loaded kernel, use `--kernel /path/to/kernel` instead of a PROM. Run `.build/release/xiri --help` for all options. The CLI's older XS24 warning still says GL programs do not draw; the experimental coverage and limitations below are more specific.
+For a directly loaded kernel, use `--kernel /path/to/kernel` instead of a PROM. Run `.build/release/xiri --help` for all options.
 
 ## Graphics status
 
@@ -102,7 +104,7 @@ Retained validation reports describe:
 - [Nine ordered, gated animation states after guest glFinish return](Tests/XS24Probe/FINISH_ANIMATION.md), not continuous-animation or independent completion proof.
 - [Buttonfly animation observations](Tests/XS24Probe/BUTTONFLY_ANIMATION.md).
 
-**3D drawing:** blending with every GR2 factor, dithering of 12-bit and narrower colour, wide, stippled and smoothed lines, point sizes, user clip planes, concave polygons, local lights, spotlights, two-sided materials, fog, depth cueing, and pixel rectangles in both directions. GR2 has no texture unit and a plain XS24 no Z-buffer: IRIX's own libraries texture and depth-test on the CPU and send finished pixels, which XIRI draws. IRIX 5.3's Electropaint and textured, transparent, fogged and spotlit Inventor scenes send no command XIRI refuses, and the 5.3 million command words recorded from them give the same pixels in Metal and in software. The board also evaluates NURBS curves and surfaces itself: IRIX's `nurbscurve` draws through it, and surfaces sent to it match those IRIX evaluates on the CPU pixel for pixel. Not modelled: IRIS GL's volume and CMYK pixel modes, `scrbox`, and the shifts, bit expansion and Z data of `pixmode`; a scan of `libgl.so` and `libGLcore.so` found no other unsupported command.
+**3D drawing:** blending with every GR2 factor, dithering of 12-bit and narrower colour, wide, stippled and smoothed lines, point sizes, user clip planes, concave polygons, local lights, spotlights, two-sided materials, fog, depth cueing, and pixel rectangles in both directions. GR2 has no texture unit and a plain XS24 no Z-buffer: IRIX's own libraries texture and depth-test on the CPU and send finished pixels, which XIRI draws. IRIX 5.3's Electropaint and textured, transparent, fogged and spotlit Inventor scenes send no command XIRI refuses, and the 5.3 million command words recorded from them give the same pixels in Metal and in software. The board also evaluates NURBS curves and surfaces itself: IRIX's `nurbscurve` draws through it, and surfaces sent to it match those IRIX evaluates on the CPU pixel for pixel. Not modelled: IRIS GL's volume and CMYK pixel modes; a scan of `libgl.so` and `libGLcore.so` found no other unsupported command.
 
 **X drawing:** every command found in IRIX 5.3's X driver for the board is carried out. Points, lines, dashes and arcs give the same pixels as the X server's own software drawing, also where windows cut them; [Tests/XServerDrawing](Tests/XServerDrawing/drawing.py) repeats the comparison.
 

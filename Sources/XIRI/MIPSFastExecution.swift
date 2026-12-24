@@ -287,7 +287,8 @@ extension MIPSProcessor {
                     let condition = floatingPointConditionFlag == (t & 1 != 0)
                     if t & 2 == 0 { branch(condition) } else { branchLikely(condition) }
                 } else {
-                    // What it throws, it throws before it has done anything.
+                    // What it throws, it throws before it has changed anything but the
+                    // cause bits, which the exact way then sets to the same again.
                     do { try executeFloatingPointInstruction(word) } catch { break loop }
                 }
             case 0x14: branchLikely(r[s] == r[t])
